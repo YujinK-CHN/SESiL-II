@@ -95,7 +95,7 @@ def _stub_round(run_dir):
             self.fc = torch.nn.Linear(2, 4)
             self.tag = tag
 
-    def train_agent(args, data, budget, backbone, classes, sample_budget):
+    def train_agent(args, data, budget, backbone, classes):
         m = Stub(('agent', calls['train']))
         calls['train'] += 1
         return m
@@ -211,8 +211,54 @@ def check_resume():
     return not bad, bad
 
 
+def check_budget():
+    """--agent-epochs passes over the agent's OWN data, whatever its k."""
+    from datagen import pairs
+    args = types.SimpleNamespace(agent_epochs=10.0)
+    per_class = 450                                # CIFAR-100 train after the val split
+    got = {k: pairs.agent_sample_budget(args, k * per_class) for k in (2, 3, 20)}
+    ok = got == {2: 9000, 3: 13500, 20: 90000}    # k=3: SESiL's phase-B 13,500
+    return ok, got
+
+
+def check_isolation():
+    """The generator is its own method: nothing else imports it, and it never
+    patches the SESiL code it calls (config.py, utils.py, sesil/)."""
+    import re
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    own = {os.path.join(here, p) for p in
+           ('generate_dataset.py', 'generate_dataset.sh', 'run_datagen.sh')}
+    bad = []
+    for root, dirs, files in os.walk(here):
+        dirs[:] = [d for d in dirs if d not in ('.venv', 'results', '.git',
+                                                '__pycache__', 'datagen', 'data')]
+        for name in files:
+            path = os.path.join(root, name)
+            if not name.endswith(('.py', '.sh')) or path in own:
+                continue
+            with open(path, encoding='utf-8', errors='ignore') as f:
+                text = f.read()
+            if re.search(r'^\s*(from|import)\s+(datagen|generate_dataset)\b', text, re.M):
+                bad.append(f'{os.path.relpath(path, here)} imports the generator')
+            if name == 'run.sh' or 'datagen' not in text:
+                continue
+            # Only the launchers may mention it (run.sh dispatches --method datagen).
+            if name.endswith('.sh') and name not in ('submit.sh', 'submit_trillium.sh'):
+                bad.append(f'{os.path.relpath(path, here)} mentions datagen')
+    for name in ('generate_dataset.py', os.path.join('datagen', 'pairs.py')):
+        with open(os.path.join(here, name), encoding='utf-8') as f:
+            text = f.read()
+        # e.g. "sesil.pretrain.x = ...", "config.y = ...": monkeypatching shared code.
+        if re.search(r'^\s*(sesil|config|utils|models|datasets)(\.\w+)+\s*=[^=]',
+                     text, re.M):
+            bad.append(f'{name} assigns into a shared module')
+    return not bad, bad
+
+
 def main():
     results = [
+        ('agents train --agent-epochs passes over their own data', check_budget()),
+        ('generator is isolated: not imported, patches nothing', check_isolation()),
         ('retention scores match hand-computed values', check_retention()),
         ("child's certificate check == certify_population", check_child_bar()),
         ('class sampling: k in 2..max, seeded per round', check_sampling()),

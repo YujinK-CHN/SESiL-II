@@ -7,10 +7,13 @@ trained once and reused), then for each round:
     1. sample a population: agent i gets k_i ~ U{2 .. --max-classes} classes,
        drawn at random from the class pool (--society-classes; all classes
        when it is >= the dataset's);
-    2. train each agent from the backbone on its classes, exactly as SESiL's
-       phase B does (sesil/pretrain.py: fresh head, optional frozen warmup,
-       the same per-agent sample budget), recalibrate BatchNorm on the train
-       split and evaluate it on validation;
+    2. train each agent from the backbone on its classes as SESiL's phase B
+       does (sesil/pretrain.py: fresh head, optional frozen warmup, mutate),
+       but for --agent-epochs passes over ITS OWN data rather than a fixed
+       number of images: with k varying, a fixed count would leave large
+       agents underfitted (13,500 images is 10 passes for SESiL's default
+       3-class agent, 1.5 for a 20-class one). Then BatchNorm recalibrated on
+       the train split and evaluated on validation;
     3. certify the population with SESiL's rule (certify_population: top
        --certify-top-frac of agents on a class AND above --certify-floor);
     4. for every ordered pair (base, donor): the GLOBA profile, the child
@@ -46,7 +49,7 @@ from sesil.certificate import certify_population
 from sesil.fitness import evaluate_all_classes
 from sesil.globa_merge import merge as globa_merge
 from sesil.mutation import mutate
-from sesil.pretrain import (backbone_dir, build_model, phase_budgets,
+from sesil.pretrain import (backbone_dir, build_model,
                             society_pool, train_backbone)
 from sesil.selection import pair_profiles
 from sesil.ssl import classifier_name, reset_classifier, set_backbone_trainable
@@ -67,6 +70,7 @@ SAMPLE_COLUMNS = (['round']
 # What defines a run's data. A resume with any of these changed is refused.
 # --rounds is not here: a finished run can be extended with more rounds.
 SETTINGS = ('dataset', 'arch', 'seed', 'val_fraction', 'pop_size', 'max_classes',
+            'agent_epochs',
             'society_classes', 'pretrain_mode', 'phase_a_method',
             'pretrain_budget', 'phase_a_ratio', 'phase_b_freeze',
             'certify_top_frac', 'certify_floor', 'globa_preset', 'merge_head',
@@ -192,14 +196,21 @@ def get_backbone(args, data, budget, logger):
     return state
 
 
-def train_agent(args, data, budget, backbone, classes, sample_budget):
-    """One agent, trained as SESiL's phase B trains one (sesil/pretrain.py)."""
+def agent_sample_budget(args, n_samples):
+    """--agent-epochs passes over the agent's own training samples."""
+    return int(round(args.agent_epochs * n_samples))
+
+
+def train_agent(args, data, budget, backbone, classes):
+    """One agent, trained as SESiL's phase B trains one (sesil/pretrain.py),
+    for --agent-epochs passes over its own data."""
     model = build_model(args, data.num_classes)
     model.load_state_dict(backbone, strict=False)
     reset_classifier(model)
     model = model.train()
     train_loader = data.train_loader(classes=classes)
     val_loader = data.val_loader()
+    sample_budget = agent_sample_budget(args, len(train_loader.dataset))
     budget.spend_samples('phase_b', sample_budget, epochs=1)
 
     warmup = int(round(sample_budget * getattr(args, 'phase_b_freeze', 0.0)))
@@ -289,15 +300,13 @@ def pair_row(round_index, profile, head, base, donor, child_pc, child_overall, b
 
 def measure_round(args, data, budget, logger, backbone, round_index):
     """Sample, train, certify, merge every ordered pair. Returns the rows."""
-    _, phase_b = phase_budgets(args)
-    sample_budget = int(round(phase_b / max(args.pop_size, 1) * budget.train_set_size))
     subsets = sample_subsets(args, round_index, data.num_classes)
     train_full, val_loader = data.train_loader(), data.val_loader()
 
     t0 = time.time()
     models, agents = [], []
     for i, classes in enumerate(tqdm(subsets, desc=f'round {round_index}: training')):
-        model = train_agent(args, data, budget, backbone, classes, sample_budget)
+        model = train_agent(args, data, budget, backbone, classes)
         # As SESiL evaluates a saved agent: BatchNorm recalibrated on the train split.
         reset_bn_stats(model, train_full)
         pc, overall = evaluate_all_classes(model, val_loader, args.num_classes)

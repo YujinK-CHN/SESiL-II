@@ -26,6 +26,7 @@
 #
 #   bash generate_dataset.sh label 0,1,3 --rounds 10 --cluster trillium --account def-zinovi
 #
+#   Each agent trains --agent-epochs passes (default 10) over its own data.
 #   <head>  label | average      (defaults: --rounds 10, --max-classes 20,
 #                                 --pop-size 20; pop and max-classes go in
 #                                 --exp-name; --rounds can be raised later and
@@ -36,7 +37,7 @@
 set -euo pipefail
 
 if [[ $# -lt 2 ]]; then
-  sed -n 2,36p "$0"; exit 1
+  sed -n 2,37p "$0"; exit 1
 fi
 HEAD="$1"; SEEDS="$2"; shift 2
 case "$HEAD" in label|average) ;; *) echo "head must be label or average"; exit 1;; esac

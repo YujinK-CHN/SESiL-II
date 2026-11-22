@@ -13,6 +13,8 @@ run.sh -> run_datagen.sh.
 Generator-only flags, read here (config.py is SESiL's and is not changed):
   --rounds N        populations to sample (default 10)
   --max-classes K   each agent draws k ~ U{2..K} classes (default 20)
+  --agent-epochs E  each agent trains E passes over its own data (default 10,
+                    what SESiL's default 3-class agent gets in phase B)
   --resume          keep the complete rounds already on disk and continue
 
 Everything else is config.py's: --pop-size, --certify-top-frac / -floor,
@@ -39,15 +41,18 @@ def parse(argv=None):
     own = argparse.ArgumentParser(add_help=False)
     own.add_argument('--rounds', type=int, default=10)
     own.add_argument('--max-classes', type=int, default=20)
+    own.add_argument('--agent-epochs', type=float, default=10.0)
     own.add_argument('--resume', action='store_true')
     mine, rest = own.parse_known_args(list(sys.argv[1:] if argv is None else argv))
     args = resolve(get_config().parse_args(rest))
     if args.method != 'sesil' or args.merger != 'globa':
         raise SystemExit('[datagen] needs --method sesil --merger globa '
                          '(GLOBA children, from an SSL backbone).')
-    if mine.rounds < 1 or mine.max_classes < 2:
-        raise SystemExit('[datagen] --rounds must be >= 1 and --max-classes >= 2')
+    if mine.rounds < 1 or mine.max_classes < 2 or mine.agent_epochs <= 0:
+        raise SystemExit('[datagen] --rounds must be >= 1, --max-classes >= 2 '
+                         'and --agent-epochs > 0')
     args.rounds, args.max_classes = mine.rounds, mine.max_classes
+    args.agent_epochs = mine.agent_epochs
     return args, mine.resume
 
 
@@ -73,6 +78,7 @@ def main(argv=None):
           f'-> {args.pop_size * (args.pop_size - 1)} samples per round')
     print(f'classes    : k ~ U{{2..{args.max_classes}}} per agent, from a pool of '
           f'{args.society_classes or args.num_classes}')
+    print(f'training   : {args.agent_epochs:g} passes over each agent\'s own data')
     print(f'certify    : top {args.certify_top_frac:g}, floor {args.certify_floor:g}')
     print(f'merge      : globa preset {args.globa_preset}, head {args.merge_head}')
     print('=' * 70)
