@@ -4,7 +4,7 @@ Dataset generator: every ordered pair of a freshly sampled population, merged.
 No evolution, no mating, no generations. One SSL backbone per seed (phase A,
 trained once and reused), then for each round:
 
-    1. sample a population: agent i gets k_i ~ U{1 .. --max-classes} classes,
+    1. sample a population: agent i gets k_i ~ U{2 .. --max-classes} classes,
        drawn at random from the class pool (--society-classes; all classes
        when it is >= the dataset's);
     2. train each agent from the backbone on its classes, exactly as SESiL's
@@ -53,6 +53,8 @@ from sesil.ssl import classifier_name, reset_classifier, set_backbone_trainable
 
 
 TYPES = ('A', 'B', 'C', 'E', 'D_plus', 'D_minus')
+
+MIN_CLASSES = 2      # fewest classes an agent is trained on (see sample_subsets)
 
 SAMPLE_COLUMNS = (['round']
                   + [f'share_{t}' for t in TYPES]
@@ -151,19 +153,24 @@ def check_settings(args):
 # --------------------------------------------------------------------------- #
 
 def sample_subsets(args, round_index, num_classes):
-    """Round r's class sets: k_i ~ U{1..max_classes}, classes without repeats.
+    """Round r's class sets: k_i ~ U{MIN_CLASSES..max_classes}, no repeats.
+
+    At least two classes: an agent trained on one class learns to always output
+    it -- 100% on that class, 0 elsewhere -- so its certificate is free and
+    any child keeps it trivially.
 
     Seeded by (seed, round), so a round redone after a resume draws the same
     population.
     """
     pool = society_pool(args, num_classes)
-    if args.max_classes > len(pool):
-        raise SystemExit(f'--max-classes {args.max_classes} exceeds the '
-                         f'{len(pool)}-class pool (--society-classes).')
+    if not MIN_CLASSES <= args.max_classes <= len(pool):
+        raise SystemExit(f'--max-classes {args.max_classes} must be between '
+                         f'{MIN_CLASSES} and the {len(pool)}-class pool '
+                         f'(--society-classes).')
     rng = np.random.default_rng([args.seed, round_index])
     out = []
     for _ in range(args.pop_size):
-        k = int(rng.integers(1, args.max_classes + 1))
+        k = int(rng.integers(MIN_CLASSES, args.max_classes + 1))
         out.append(sorted(int(c) for c in rng.choice(pool, size=k, replace=False)))
     return out
 

@@ -4,7 +4,7 @@ Checks for the dataset generator (datagen/pairs.py). Run: python -m datagen.veri
   1. retention / retention_base / retention_donor on hand-computed cases.
   2. The child's certificate check agrees with certify_population: an agent
      judged by it against its own population gets exactly its certificate.
-  3. Class sampling: k in 1..max, no repeats, inside the pool, the same for
+  3. Class sampling: k in 2..max, no repeats, inside the pool, the same for
      the same (seed, round) and different across rounds.
   4. A whole round with stub models: one full row per ordered pair, and
      coverage / commonality / gained as computed by hand.
@@ -59,20 +59,21 @@ def check_child_bar():
 
 def check_sampling():
     from datagen.pairs import sample_subsets
-    args = types.SimpleNamespace(seed=3, pop_size=50, max_classes=10,
+    args = types.SimpleNamespace(seed=3, pop_size=200, max_classes=20,
                                  society_classes=100, classes_per_model=3)
     a, b = sample_subsets(args, 0, 100), sample_subsets(args, 0, 100)
     c = sample_subsets(args, 1, 100)
     sizes = [len(s) for s in a]
-    ok = (a == b and a != c and len(a) == 50
-          and all(1 <= k <= 10 for k in sizes) and len(set(sizes)) > 3
+    ok = (a == b and a != c
+          and len(a) == 200 and set(sizes) == set(range(2, 21))
           and all(len(set(s)) == len(s) and all(0 <= x < 100 for x in s) for s in a))
-    args.max_classes = 101
-    try:
-        sample_subsets(args, 0, 100)
-        ok = False                                # must refuse k > pool
-    except SystemExit:
-        pass
+    for bad_k in (101, 1):                        # beyond the pool / below 2
+        args.max_classes = bad_k
+        try:
+            sample_subsets(args, 0, 100)
+            ok = False
+        except SystemExit:
+            pass
     return ok, sizes[:10]
 
 
@@ -214,7 +215,7 @@ def main():
     results = [
         ('retention scores match hand-computed values', check_retention()),
         ("child's certificate check == certify_population", check_child_bar()),
-        ('class sampling: k in 1..max, seeded per round', check_sampling()),
+        ('class sampling: k in 2..max, seeded per round', check_sampling()),
         ('a round gives one full row per ordered pair', check_round()),
         ('resume keeps complete rounds, refuses mixed settings', check_resume()),
     ]

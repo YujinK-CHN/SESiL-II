@@ -5,14 +5,14 @@ freshly sampled population, every ordered pair merged and measured.
     python generate_dataset.py --method sesil --dataset cifar100 --seed 0 \
         --pretrain-mode ssl --merger globa --globa-preset globa \
         --merge-head label --certify-top-frac 0.3 --society-classes 100 \
-        --rounds 10 --max-classes 10 [--resume]
+        --rounds 10 --max-classes 20 [--resume]
 
 Normally launched by generate_dataset.sh -> submit.sh / submit_trillium.sh ->
 run.sh -> run_datagen.sh.
 
 Generator-only flags, read here (config.py is SESiL's and is not changed):
   --rounds N        populations to sample (default 10)
-  --max-classes K   each agent draws k ~ U{1..K} classes (default 10)
+  --max-classes K   each agent draws k ~ U{2..K} classes (default 20)
   --resume          keep the complete rounds already on disk and continue
 
 Everything else is config.py's: --pop-size, --certify-top-frac / -floor,
@@ -38,15 +38,15 @@ def parse(argv=None):
     """(config args with the generator's own flags attached, resume)."""
     own = argparse.ArgumentParser(add_help=False)
     own.add_argument('--rounds', type=int, default=10)
-    own.add_argument('--max-classes', type=int, default=10)
+    own.add_argument('--max-classes', type=int, default=20)
     own.add_argument('--resume', action='store_true')
     mine, rest = own.parse_known_args(list(sys.argv[1:] if argv is None else argv))
     args = resolve(get_config().parse_args(rest))
     if args.method != 'sesil' or args.merger != 'globa':
         raise SystemExit('[datagen] needs --method sesil --merger globa '
                          '(GLOBA children, from an SSL backbone).')
-    if mine.rounds < 1 or mine.max_classes < 1:
-        raise SystemExit('[datagen] --rounds and --max-classes must be >= 1')
+    if mine.rounds < 1 or mine.max_classes < 2:
+        raise SystemExit('[datagen] --rounds must be >= 1 and --max-classes >= 2')
     args.rounds, args.max_classes = mine.rounds, mine.max_classes
     return args, mine.resume
 
@@ -71,7 +71,7 @@ def main(argv=None):
     print(f'run dir    : {args.run_dir}')
     print(f'rounds     : {args.rounds} x {args.pop_size} agents '
           f'-> {args.pop_size * (args.pop_size - 1)} samples per round')
-    print(f'classes    : k ~ U{{1..{args.max_classes}}} per agent, from a pool of '
+    print(f'classes    : k ~ U{{2..{args.max_classes}}} per agent, from a pool of '
           f'{args.society_classes or args.num_classes}')
     print(f'certify    : top {args.certify_top_frac:g}, floor {args.certify_floor:g}')
     print(f'merge      : globa preset {args.globa_preset}, head {args.merge_head}')

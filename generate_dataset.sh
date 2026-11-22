@@ -2,7 +2,7 @@
 #
 # Dataset generator (generate_dataset.py -> datagen/pairs.py). No evolution:
 # per round, a fresh population of --pop-size agents, each trained from one
-# SSL backbone (phase A once per seed) on k ~ U{1..--max-classes} random
+# SSL backbone (phase A once per seed) on k ~ U{2..--max-classes} random
 # CIFAR-100 classes as SESiL's phase B trains them; certified with SESiL's
 # rule; then the GLOBA child of EVERY ordered pair (380 at pop 20), measured
 # and certified against the population's bar.
@@ -26,7 +26,7 @@
 #
 #   bash generate_dataset.sh label 0,1,3 --rounds 10 --cluster trillium --account def-zinovi
 #
-#   <head>  label | average      (defaults: --rounds 10, --max-classes 10,
+#   <head>  label | average      (defaults: --rounds 10, --max-classes 20,
 #                                 --pop-size 20; pop and max-classes go in
 #                                 --exp-name; --rounds can be raised later and
 #                                 a --resume run adds the missing rounds)
@@ -44,7 +44,7 @@ case "$HEAD" in label|average) ;; *) echo "head must be label or average"; exit 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
 CLUSTER="nibi"
-ROUNDS=10; MAXK=10; POP=20
+ROUNDS=10; MAXK=20; POP=20
 REST=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
