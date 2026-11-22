@@ -1,53 +1,58 @@
 #!/usr/bin/env bash
 #
-# Dataset generator: the run sesil_ssl_globa(D_minus)_globa(label)_mr6_ib150,
-# with <type> (globa_with) and <head> (merge_head) free. Runs
-# generate_dataset.py (datagen/evolution.py, a copy of sesil/evolution.py):
-# the run evolves as usual and every generation it also measures the child of
-# EVERY ordered pair (380 for pop 20). Mating mode is always globa.
+# Dataset generator (generate_dataset.py -> datagen/pairs.py). No evolution:
+# per round, a fresh population of --pop-size agents, each trained from one
+# SSL backbone (phase A once per seed) on k ~ U{1..--max-classes} random
+# CIFAR-100 classes as SESiL's phase B trains them; certified with SESiL's
+# rule; then the GLOBA child of EVERY ordered pair (380 at pop 20), measured
+# and certified against the population's bar.
 #
-# Output, one file per run, one row per sample:
-#   <out-root>/<exp>/cifar100/<variant>/seed<N>/samples.csv
-#   generation, n_generations, location (= generation / (n_generations - 1)),
-#   share_A .. share_D_minus,
-#   base_val_overall, donor_val_overall, child_val_overall   (validation),
-#   retention, retention_base, retention_donor, type, head
+# Output, one file per seed, one row per ordered pair (base, donor):
+#   <out-root>/<exp>/cifar100/globa_labelhead/seed<N>/samples.csv   (head label;
+#   .../globa/seed<N>/ for head average)
+#   round, share_A .. share_D_minus,
+#   coverage_base, coverage_donor, commonality, coverage_child, gained,
+#   base_val_overall, donor_val_overall, child_val_overall,
+#   retention, retention_base, retention_donor, head
+# coverage_* = certificate sizes; commonality = |cert_base & cert_donor|;
+# gained = classes the child is certified on that neither parent is.
 # retention = sum over the parents' certified classes of the child's accuracy /
 # the same sum for the parent certified on each class (better one if both);
 # _base / _donor use one parent's certificate. 1 = kept, <1 lost, >1 improved.
-# While the run is going it is samples.partial.csv; location is filled in when
-# the run ends (the total number of generations is only known then).
+# While running it is samples.partial.csv; a round's rows arrive together.
 #
-#   bash generate_dataset.sh <type> <head> <seeds> [--cluster nibi|trillium] [submit flags...]
+#   bash generate_dataset.sh <head> <seeds> [--rounds N] [--max-classes K]
+#        [--pop-size P] [--cluster nibi|trillium] [submit flags...]
 #
-#   nibi (default): one job via submit.sh, results in <repo>/results/datagen.
-#     bash generate_dataset.sh D_minus label 0,1,3 --account def-xxx --time 72:00:00
+#   bash generate_dataset.sh label 0,1,3 --rounds 10 --cluster trillium --account def-zinovi
 #
+#   <head>  label | average      (defaults: --rounds 10, --max-classes 10,
+#                                 --pop-size 20; pop and max-classes go in
+#                                 --exp-name; --rounds can be raised later and
+#                                 a --resume run adds the missing rounds)
 #   trillium: submit_trillium.sh, results in $SCRATCH/SESiL-II/results/datagen,
-#   and a chain of 24 h jobs (--chain, default 6) that each continue the run
-#   with --resume.
-#     bash generate_dataset.sh D_minus label 0,1,3 --cluster trillium --account def-zinovi
-#
-#   <type>  D_minus | D_plus | E
-#   <head>  label | average
+#   one 1-GPU chain of 24 h jobs per seed (--chain, default 4), each --resume.
 #
 set -euo pipefail
 
-if [[ $# -lt 3 ]]; then
-  sed -n 2,28p "$0"; exit 1
+if [[ $# -lt 2 ]]; then
+  sed -n 2,36p "$0"; exit 1
 fi
-TYPE="$1"; HEAD="$2"; SEEDS="$3"; shift 3
-case "$TYPE" in D_minus|D_plus|E) ;; *) echo "type must be D_minus, D_plus or E"; exit 1;; esac
+HEAD="$1"; SEEDS="$2"; shift 2
 case "$HEAD" in label|average) ;; *) echo "head must be label or average"; exit 1;; esac
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
 CLUSTER="nibi"
+ROUNDS=10; MAXK=10; POP=20
 REST=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --cluster) CLUSTER="$2"; shift 2;;
-    *)         REST+=("$1"); shift;;
+    --cluster)     CLUSTER="$2"; shift 2;;
+    --rounds)      ROUNDS="$2";  shift 2;;
+    --max-classes) MAXK="$2";    shift 2;;
+    --pop-size)    POP="$2";     shift 2;;
+    *)             REST+=("$1"); shift;;
   esac
 done
 
@@ -56,18 +61,17 @@ case "$CLUSTER" in
     SUBMIT=("$HERE/submit.sh" --out-root "$HERE/results/datagen");;
   trillium)
     # Defaults go first, so a --chain or --out-root given in REST wins.
-    SUBMIT=("$HERE/submit_trillium.sh" --chain 6
+    SUBMIT=("$HERE/submit_trillium.sh" --chain 4
             --out-root "${SCRATCH:-/scratch/$USER}/SESiL-II/results/datagen"
             --resume);;
   *) echo "cluster must be nibi or trillium"; exit 1;;
 esac
 
 bash "${SUBMIT[@]}" \
-  --exp-name "sesil_ssl_globa(${TYPE})_globa(${HEAD})_mr6_ib150" \
-  --dataset cifar100 --budget 400 --seeds "$SEEDS" \
+  --exp-name "datagen_ssl_globa(${HEAD})_pop${POP}_k${MAXK}" \
+  --dataset cifar100 --seeds "$SEEDS" \
   --method datagen --pretrain-mode ssl \
-  --mating-mode globa --globa-with "$TYPE" --mating-rounds 6 \
   --merger globa --globa-preset globa --merge-head "$HEAD" \
-  --individual-budget 1.5 --certify-top-frac 0.3 \
-  --keep-generations 2 --log-predictions \
+  --certify-top-frac 0.3 --society-classes 100 \
+  --pop-size "$POP" --rounds "$ROUNDS" --max-classes "$MAXK" \
   ${REST[@]+"${REST[@]}"}

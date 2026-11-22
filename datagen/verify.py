@@ -1,47 +1,30 @@
 """
-Checks for the dataset generator (datagen/). Run: python -m datagen.verify
+Checks for the dataset generator (datagen/pairs.py). Run: python -m datagen.verify
 
-  1. samples.csv: columns, n_generations and location filled at the end.
-  2. GLOBA mating scores taken from the profiles equal globa_score_matrix's.
-  3. --resume: where a run restarts, the budget and evaluator it restores,
-     the sample rows it drops, and 'done' once samples.csv exists.
-  4. retention / retention_base / retention_donor on hand-computed cases.
-  5. (info) how many lines of sesil/evolution.py the copy replaces or removes.
+  1. retention / retention_base / retention_donor on hand-computed cases.
+  2. The child's certificate check agrees with certify_population: an agent
+     judged by it against its own population gets exactly its certificate.
+  3. Class sampling: k in 1..max, no repeats, inside the pool, the same for
+     the same (seed, round) and different across rounds.
+  4. A whole round with stub models: one full row per ordered pair, and
+     coverage / commonality / gained as computed by hand.
+  5. Resume: complete rounds kept, a cut-off round and a truncated line
+     dropped; a run with other settings refused; a finished run extended.
 """
 
 import csv
-import difflib
 import os
 import sys
 import tempfile
 import types
 
+import numpy as np
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
-def check_samples():
-    from datagen import evolution as ev
-    root = tempfile.mkdtemp()
-    part, fin = os.path.join(root, 'p.csv'), os.path.join(root, 'f.csv')
-    for g in (0, 1, 2):
-        ev._append_samples(part, [{
-            'generation': g, 'share_A': 0.5, 'share_B': 0.1, 'share_C': 0.1,
-            'share_E': 0.1, 'share_D_plus': 0.1, 'share_D_minus': 0.1,
-            'child_val_overall': 0.3, 'type': 'D_minus', 'head': 'label'}])
-    n, n_gen = ev._finalize_samples(part, fin)
-    with open(fin, newline='') as f:
-        rows = list(csv.DictReader(f))
-    ok = (n == 3 and n_gen == 3 and not os.path.exists(part)
-          and list(rows[0]) == ev.SAMPLE_COLUMNS
-          and [float(r['location']) for r in rows] == [0.0, 0.5, 1.0]
-          and {r['n_generations'] for r in rows} == {'3'}
-          and rows[1]['type'] == 'D_minus' and rows[1]['head'] == 'label')
-    return ok, rows
-
-
 def check_retention():
-    """Hand-computed cases for retention / retention_base / retention_donor."""
-    from datagen.evolution import retention_scores
+    from datagen.pairs import retention_scores
     base = [0.8, 0.6, 0.1, 0.0]
     donor = [0.2, 0.9, 0.7, 0.0]
     child = [0.4, 0.6, 0.35, 0.5]
@@ -59,220 +42,185 @@ def check_retention():
     return ok, (got, want, empty, one)
 
 
-def check_collect():
-    """_collect_pair_children end to end with stub models: every ordered pair
-    gets a row with all columns, and a bred child is reused, not rebuilt."""
-    import torch
-    from datagen import evolution as ev
-    import sesil.globa_merge as gm
-    import sesil.pretrain as pt
+def check_child_bar():
+    from datagen.pairs import certification_bar, child_certificate
+    from sesil.certificate import certify_population
+    rng = np.random.default_rng(0)
+    bad = []
+    for n, top in ((20, 0.3), (7, 0.3), (5, 1.0), (1, 0.3)):
+        acc = rng.random((n, 30)).tolist()       # continuous: no ties
+        certs = certify_population(acc, top_frac=top, floor=0.5, num_classes=30)
+        bar = certification_bar(acc, top)
+        for i in range(n):
+            if child_certificate(acc[i], bar, 0.5) != set(certs[i]):
+                bad.append((n, top, i))
+    return not bad, bad
 
-    ids = ['agent_000', 'agent_001', 'agent_002']
-    info = [{'Model Name': a, 'Certificate': {i}, 'Joint': 0.5 + i / 10,
-             'ValPerClass': [0.9 if c == i else 0.1 for c in range(3)]}
-            for i, a in enumerate(ids)]
-    models = [torch.nn.Linear(2, 3) for _ in ids]
-    offspring = [{'is_loner': False, 'base_parent': 'agent_000',
-                  'donor_parent': 'agent_001', 'val_overall': 0.77,
-                  'per_class': [0.9, 0.45, 0.0]}]
-    profiles = {(a, b): {t: 1 / 6 for t in ('A', 'B', 'C', 'E', 'D_plus', 'D_minus')}
-                for a in ids for b in ids if a != b}
-    run = tempfile.mkdtemp()
-    args = types.SimpleNamespace(
-        run_dir=run, globa_preset='globa', merge_head='label', probe_eta=0.8,
-        probe_svd_energy=0.9, probe_basis_energy=0.999, num_classes=3,
-        globa_with='D_minus')
-    data = types.SimpleNamespace(train_loader=lambda: None, val_loader=lambda: None)
-    built = []
-    saved = (gm.merge, pt.build_model, ev.reset_bn_stats,
-             ev.evaluate_all_classes, ev.classifier_name)
-    gm.merge = lambda *a, **k: {}
-    pt.build_model = lambda *a, **k: built.append(1) or torch.nn.Linear(2, 3)
-    ev.reset_bn_stats = lambda *a, **k: None
-    ev.evaluate_all_classes = lambda *a, **k: ([0.5, 0.5, 0.5], 0.5)
-    ev.classifier_name = lambda m: 'fc'
+
+def check_sampling():
+    from datagen.pairs import sample_subsets
+    args = types.SimpleNamespace(seed=3, pop_size=50, max_classes=10,
+                                 society_classes=100, classes_per_model=3)
+    a, b = sample_subsets(args, 0, 100), sample_subsets(args, 0, 100)
+    c = sample_subsets(args, 1, 100)
+    sizes = [len(s) for s in a]
+    ok = (a == b and a != c and len(a) == 50
+          and all(1 <= k <= 10 for k in sizes) and len(set(sizes)) > 3
+          and all(len(set(s)) == len(s) and all(0 <= x < 100 for x in s) for s in a))
+    args.max_classes = 101
     try:
-        ev._collect_pair_children(info, models, None, args, data, 0,
-                                  offspring, profiles)
-    finally:
-        (gm.merge, pt.build_model, ev.reset_bn_stats,
-         ev.evaluate_all_classes, ev.classifier_name) = saved
-    with open(ev._samples_paths(args)[0], newline='') as f:
-        rows = list(csv.DictReader(f))
-    first = rows[0]                       # (agent_000, agent_001): reused
-    ok = (len(rows) == 6 and len(built) == 5
-          and all(r[c] != '' for r in rows for c in ev.SAMPLE_COLUMNS
-                  if c not in ('n_generations', 'location'))
-          and float(first['child_val_overall']) == 0.77
-          and float(first['base_val_overall']) == 0.5
-          and float(first['donor_val_overall']) == 0.6
-          and float(first['retention']) == round(1.35 / 1.8, 6)
-          and float(first['retention_base']) == 1.0
-          and float(first['retention_donor']) == 0.5)
-    return ok, rows[:2]
+        sample_subsets(args, 0, 100)
+        ok = False                                # must refuse k > pool
+    except SystemExit:
+        pass
+    return ok, sizes[:10]
 
 
-def check_scores():
-    import random
-    from sesil import globa_stats as gs
-    from sesil import selection
-    ids = [f'agent_{i:03d}' for i in range(6)]
-    rng = random.Random(0)
-    cache = {}
+def _stub_round(run_dir):
+    """measure_round on 3 agents of a 4-class world, with stub training/merging."""
+    import torch
+    from datagen import pairs
 
-    def fake(sa, sb, core, **kw):
-        if (sa, sb) not in cache:
-            def one():
-                v = [rng.random() for _ in gs.TYPES]
-                d = {t: x / sum(v) for t, x in zip(gs.TYPES, v)}
-                d['_novel'] = rng.random()
-                return d
-            cache[(sa, sb)] = (one(), one())
-        return cache[(sa, sb)]
+    pcs = {  # per agent, per class; agent i is strong on classes {i, 3}
+        0: [0.9, 0.1, 0.1, 0.8],
+        1: [0.1, 0.9, 0.1, 0.7],
+        2: [0.1, 0.1, 0.9, 0.6],
+    }
+    calls = {'train': 0, 'eval': 0}
 
-    real = gs.directional_pair_stats
-    gs.directional_pair_stats = fake
+    class Stub(torch.nn.Module):
+        def __init__(self, tag):
+            super().__init__()
+            self.fc = torch.nn.Linear(2, 4)
+            self.tag = tag
+
+    def train_agent(args, data, budget, backbone, classes, sample_budget):
+        m = Stub(('agent', calls['train']))
+        calls['train'] += 1
+        return m
+
+    def evaluate(model, loader, n):
+        calls['eval'] += 1
+        if isinstance(getattr(model, 'tag', None), tuple):
+            pc = pcs[model.tag[1]]
+        else:                                     # every child: strong on class 1
+            pc = [0.2, 0.95, 0.2, 0.75]
+        return list(pc), float(np.mean(pc))
+
+    saved = {k: getattr(pairs, k) for k in
+             ('train_agent', 'evaluate_all_classes', 'reset_bn_stats', 'globa_merge',
+              'build_model', 'pair_profiles', 'classifier_name')}
+    pairs.train_agent = train_agent
+    pairs.evaluate_all_classes = evaluate
+    pairs.reset_bn_stats = lambda *a, **k: None
+    pairs.globa_merge = lambda *a, **k: {}
+    pairs.build_model = lambda *a, **k: Stub('child')
+    pairs.classifier_name = lambda m: 'fc'
+    pairs.pair_profiles = lambda ids, *a, **k: {
+        (x, y): {t: 1 / 6 for t in pairs.TYPES} for x in ids for y in ids if x != y}
     try:
         args = types.SimpleNamespace(
+            seed=0, pop_size=3, max_classes=2, society_classes=100,
+            classes_per_model=3, num_classes=4, certify_top_frac=0.34,
+            certify_floor=0.5, globa_preset='globa', merge_head='label',
             probe_eta=0.8, probe_svd_energy=0.9, probe_basis_energy=0.999,
-            head_prefix='fc.', probe_layer_weighting='energy')
-        states = {a: a for a in ids}
-        bad = []
-        for kind in ('D_minus', 'D_plus', 'E'):
-            args.globa_with = kind
-            nov_ref = {}
-            ref = selection.globa_score_matrix(ids, states, None, args,
-                                               novelty=nov_ref)
-            profiles = selection.pair_profiles(ids, states, None, args)
-            got, nov = {a: {} for a in ids}, {}
-            for (a, b), prof in profiles.items():
-                got[a][b] = selection._globa_value(prof, kind, None)
-                nov.setdefault(a, {})[b] = float(prof.get('_novel', 0.0))
-            if got != ref or nov != nov_ref:
-                bad.append(kind)
+            pretrain_mode='ssl', phase_a_ratio=0.7, pretrain_budget=20.0,
+            run_dir=run_dir)
+        data = types.SimpleNamespace(num_classes=4, train_loader=lambda **k: None,
+                                     val_loader=lambda: None)
+        budget = types.SimpleNamespace(train_set_size=100)
+        logger = types.SimpleNamespace(log_train=lambda r: None)
+        rows = pairs.measure_round(args, data, budget, logger, {}, 0)
     finally:
-        gs.directional_pair_stats = real
-    return not bad, bad
+        for k, v in saved.items():
+            setattr(pairs, k, v)
+    return rows
+
+
+def check_round():
+    from datagen.pairs import SAMPLE_COLUMNS
+    rows = _stub_round(tempfile.mkdtemp())
+    # top 0.34 of 3 -> 2 agents per class, floor 0.5: certs {0:{0,3}, 1:{1,3}, 2:{2}}
+    # (class 3: agents 0 and 1 hold it). Bar: class 1 -> 0.1, class 3 -> 0.7.
+    # Child pc [0.2, 0.95, 0.2, 0.75]: certified on {1, 3}.
+    first = rows[0]                                # base agent_000, donor agent_001
+    want = {'coverage_base': 2, 'coverage_donor': 2, 'commonality': 1,
+            'coverage_child': 2, 'gained': 0}
+    last = rows[-1]                                # base agent_002, donor agent_001
+    want_last = {'coverage_base': 1, 'coverage_donor': 2, 'commonality': 0,
+                 'coverage_child': 2, 'gained': 0}
+    to_02 = rows[1]                                # base agent_000, donor agent_002
+    ok = (len(rows) == 6
+          and all(set(r) == set(SAMPLE_COLUMNS) for r in rows)
+          and all(r[c] != '' for r in rows for c in SAMPLE_COLUMNS)
+          and all(first[k] == v for k, v in want.items())
+          and all(last[k] == v for k, v in want_last.items())
+          # agent_000 x agent_002: parents certified {0, 3, 2}; class 1 is new.
+          and to_02['gained'] == 1)
+    return ok, (first, last, to_02)
 
 
 def check_resume():
-    """A run killed while saving gen_3: resume must pick gen 2, not gen 3."""
-    import json
-    from collections import defaultdict
-    from datagen import evolution as ev
-    from datagen import resume
+    from datagen import pairs
     run = tempfile.mkdtemp()
-    args = types.SimpleNamespace(run_dir=run)
-    # gen_1 pruned (agent.json only); gen_3 half-written by the killed job.
-    for g, files in ((0, ('agent.json', 'model.pt')), (1, ('agent.json',)),
-                     (2, ('agent.json', 'model.pt')),
-                     (3, ('agent.json', 'model.pt'))):
-        for a in ('agent_000', 'agent_001'):
-            d = os.path.join(run, 'checkpoints', f'gen_{g}', a)
-            os.makedirs(d)
-            for name in files:
-                open(os.path.join(d, name), 'w').close()
-    log = [{'stage': 'phase_a', 'budget': 14.0},
-           {'stage': 'population', 'generation': 0, 'budget': 20.0},
-           {'stage': 'society', 'generation': 0, 'budget': 50.0},
-           {'stage': 'population', 'generation': 1, 'budget': 50.0},
-           {'stage': 'society', 'generation': 1, 'budget': 80.0},
-           {'stage': 'population', 'generation': 2, 'budget': 80.0},
-           {'stage': 'mutation', 'generation': 2, 'budget': 81.5}]
-    with open(os.path.join(run, 'train.jsonl'), 'w') as f:
-        for r in log:
-            f.write(json.dumps(r) + chr(10))
-        f.write('{"stage": "mutation", "genera')          # cut by the kill
-    with open(os.path.join(run, 'eval.jsonl'), 'w') as f:
-        for b in (20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0):
-            f.write(json.dumps({'budget': b, 'phase_start': 20.0}) + chr(10))
-    part, fin = ev._samples_paths(args)
-    for g in (0, 1, 2):
-        ev._append_samples(part, [{'generation': g, 'share_A': 0.1,
-                                   'share_B': 0.1, 'share_C': 0.1,
-                                   'share_E': 0.1, 'share_D_plus': 0.1,
-                                   'share_D_minus': 0.5,
-                                   'child_val_overall': 0.2,
-                                   'type': 'D_minus', 'head': 'label'}])
+    part, fin = pairs.samples_paths(run)
+    row = {c: '1' for c in pairs.SAMPLE_COLUMNS}
+    for r, n in ((0, 6), (1, 6), (2, 4)):          # round 2 cut off after 4 rows
+        pairs.append_rows(part, [dict(row, round=r) for _ in range(n)])
     with open(part, 'a') as f:
-        f.write('1')                                     # truncated row
-
+        f.write('2,0.1')                           # a line cut off by the kill
     bad = []
-    state = resume.plan(args)
-    if not isinstance(state, dict) or state['generation'] != 2 \
-            or state['spent'] != 80.0:
-        bad.append(f'plan: {state}')
-    else:
-        budget = types.SimpleNamespace(spent=0.0, by_stage=defaultdict(float))
-        evaluator = types.SimpleNamespace(eval_interval=10.0, phase_start=0.0,
-                                          next_watermark=0.0, n_points=0)
-        logged = []
-        logger = types.SimpleNamespace(log_train=logged.append)
-        resume.apply(state, args, budget, evaluator, logger)
-        with open(part, newline='') as f:
-            gens = [r['generation'] for r in csv.DictReader(f)]
-        if budget.spent != 80.0 or evaluator.next_watermark != 90.0 \
-                or evaluator.phase_start != 20.0 or evaluator.n_points != 7:
-            bad.append(f'restored budget/evaluator wrong: {budget.spent} '
-                       f'{evaluator.next_watermark} {evaluator.phase_start}')
-        if gens != ['0', '1']:
-            bad.append(f'sample rows kept: {gens}')
-        if not logged or logged[0]['stage'] != 'resume':
-            bad.append('no resume record logged')
-        if os.path.exists(os.path.join(run, 'checkpoints', 'gen_3')) or \
-                not os.path.exists(os.path.join(run, 'checkpoints', 'gen_2')):
-            bad.append('partial gen_3 not cleared (or gen_2 lost)')
-    open(fin, 'w').close()
-    if resume.plan(args) != 'done':
-        bad.append('finished run not recognised')
+    done = pairs.complete_rounds(part, 6)
+    left = [r['round'] for r in pairs._read_rows(part)]
+    if done != {0, 1} or left != ['0'] * 6 + ['1'] * 6:
+        bad.append(f'complete_rounds: {done}, {len(left)} rows left')
 
-    # Killed during pretrain: gen_0 has weights but was never evaluated.
-    left = os.path.join(tempfile.mkdtemp(), 'seed0')
-    os.makedirs(os.path.join(left, 'checkpoints', 'gen_0', 'agent_000'))
-    early = types.SimpleNamespace(run_dir=left)
-    if resume.plan(early) is not None:
-        bad.append('pretrain cut short is not a fresh start')
-    else:
-        moved = resume.set_aside(early)
-        if os.path.exists(left) or not moved or not os.path.isdir(moved):
-            bad.append('leftovers of a fresh start not moved aside')
+    args = types.SimpleNamespace(run_dir=run, **{k: 1 for k in pairs.SETTINGS})
+    args.pop_size = 3
+    pairs.check_settings(args)
+    pairs.check_settings(args)                     # same settings: fine
+    args.max_classes = 5
+    try:
+        pairs.check_settings(args)
+        bad.append('changed settings were not refused')
+    except SystemExit:
+        pass
+
+    # A finished run asked for more rounds is reopened, not redone.
+    args.max_classes, args.rounds = 1, 3
+    os.replace(part, fin)
+    ran = []
+    saved = (pairs.measure_round, pairs.get_backbone, pairs.set_seed)
+    pairs.measure_round = lambda a, d, b, l, bb, r: ran.append(r) or [
+        dict(row, round=r) for _ in range(6)]
+    pairs.get_backbone = lambda *a: {}
+    pairs.set_seed = lambda s: None
+    try:
+        n = pairs.run(args, None, None, None, resume=True)
+        again = pairs.run(args, None, None, None, resume=True)
+    finally:
+        pairs.measure_round, pairs.get_backbone, pairs.set_seed = saved
+    if ran != [2] or n != 18 or again != 0 or os.path.exists(part):
+        bad.append(f'extend: ran {ran}, rows {n}, second run {again}')
+    try:
+        pairs.run(args, None, None, None, resume=False)
+        bad.append('existing samples overwritten without --resume')
+    except SystemExit:
+        pass
     return not bad, bad
 
 
-def check_copy():
-    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    with open(os.path.join(here, 'sesil', 'evolution.py'), encoding='utf-8') as f:
-        orig = f.read().splitlines()
-    with open(os.path.join(here, 'datagen', 'evolution.py'), encoding='utf-8') as f:
-        copy = f.read().splitlines()
-    removed = [l for l in difflib.ndiff(orig, copy)
-               if l.startswith('- ') and l[2:].strip()]
-    return removed, len(removed)
-
-
 def main():
-    ok1, rows = check_samples()
-    print(('PASS' if ok1 else 'FAIL') + '  samples.csv written and finalised'
-          + ('' if ok1 else f': {rows}'))
-    ok4, info4 = check_retention()
-    print(('PASS' if ok4 else 'FAIL') + '  retention scores match hand-computed '
-          'values' + ('' if ok4 else f': {info4}'))
-    ok5, info5 = check_collect()
-    print(('PASS' if ok5 else 'FAIL') + '  every ordered pair gets a full row; '
-          'bred children reused' + ('' if ok5 else f': {info5}'))
-    ok2, bad = check_scores()
-    print(('PASS' if ok2 else 'FAIL') + '  mating scores from profiles == '
-          'globa_score_matrix' + ('' if ok2 else f' (differ for {bad})'))
-    ok3, bad3 = check_resume()
-    print(('PASS' if ok3 else 'FAIL') + '  --resume restarts at the last '
-          'complete generation and restores its state'
-          + ('' if ok3 else f': {bad3}'))
-    removed, n = check_copy()
-    # Lines of the original replaced or removed in the copy ([datagen] blocks,
-    # and the mating modes / mergers the generator never runs).
-    print(f'INFO  datagen/evolution.py replaces or removes {n} line(s) of '
-          f'sesil/evolution.py')
-    return 0 if ok1 and ok2 and ok3 and ok4 and ok5 else 1
+    results = [
+        ('retention scores match hand-computed values', check_retention()),
+        ("child's certificate check == certify_population", check_child_bar()),
+        ('class sampling: k in 1..max, seeded per round', check_sampling()),
+        ('a round gives one full row per ordered pair', check_round()),
+        ('resume keeps complete rounds, refuses mixed settings', check_resume()),
+    ]
+    for name, (ok, info) in results:
+        print(('PASS' if ok else 'FAIL') + '  ' + name + ('' if ok else f': {info}'))
+    return 0 if all(ok for _, (ok, _) in results) else 1
 
 
 if __name__ == '__main__':
