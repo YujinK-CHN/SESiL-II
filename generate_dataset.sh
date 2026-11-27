@@ -22,9 +22,15 @@
 # While running it is samples.partial.csv; a round's rows arrive together.
 #
 #   bash generate_dataset.sh <head> <seeds> [--rounds N] [--max-classes K]
-#        [--pop-size P] [--cluster nibi|trillium] [submit flags...]
+#        [--pop-size P] [--pool C] [--cluster nibi|trillium] [submit flags...]
 #
 #   bash generate_dataset.sh label 0,1,3 --rounds 10 --cluster trillium --account def-zinovi
+#   bash generate_dataset.sh label 0,1,3 --pool 40 --cluster trillium --account def-zinovi
+#
+#   --pool C: agents draw their classes from a fixed pool of C classes per seed
+#   (--society-classes; default 100 = all of CIFAR-100). A smaller pool raises
+#   the parents' overlap (commonality): mean trained overlap ~1.2 at 100, ~3 at
+#   40, ~4 at 30. A pool other than 100 adds _pool<C> to --exp-name.
 #
 #   Each agent trains --agent-epochs passes (default 10) over its own data.
 #   <head>  label | average      (defaults: --rounds 10, --max-classes 20,
@@ -37,7 +43,7 @@
 set -euo pipefail
 
 if [[ $# -lt 2 ]]; then
-  sed -n 2,37p "$0"; exit 1
+  sed -n 2,43p "$0"; exit 1
 fi
 HEAD="$1"; SEEDS="$2"; shift 2
 case "$HEAD" in label|average) ;; *) echo "head must be label or average"; exit 1;; esac
@@ -45,7 +51,7 @@ case "$HEAD" in label|average) ;; *) echo "head must be label or average"; exit 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
 CLUSTER="nibi"
-ROUNDS=10; MAXK=20; POP=20
+ROUNDS=10; MAXK=20; POP=20; POOL=100
 REST=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -53,9 +59,16 @@ while [[ $# -gt 0 ]]; do
     --rounds)      ROUNDS="$2";  shift 2;;
     --max-classes) MAXK="$2";    shift 2;;
     --pop-size)    POP="$2";     shift 2;;
+    --pool|--society-classes) POOL="$2"; shift 2;;
     *)             REST+=("$1"); shift;;
   esac
 done
+if (( MAXK > POOL )); then
+  echo "--max-classes $MAXK exceeds --pool $POOL"; exit 1
+fi
+# The pool-100 runs keep their original name (no suffix).
+POOL_TAG=""
+(( POOL != 100 )) && POOL_TAG="_pool${POOL}"
 
 case "$CLUSTER" in
   nibi)
@@ -69,10 +82,10 @@ case "$CLUSTER" in
 esac
 
 bash "${SUBMIT[@]}" \
-  --exp-name "datagen_ssl_globa(${HEAD})_pop${POP}_k${MAXK}" \
+  --exp-name "datagen_ssl_globa(${HEAD})_pop${POP}_k${MAXK}${POOL_TAG}" \
   --dataset cifar100 --seeds "$SEEDS" \
   --method datagen --pretrain-mode ssl \
   --merger globa --globa-preset globa --merge-head "$HEAD" \
-  --certify-top-frac 0.3 --society-classes 100 \
+  --certify-top-frac 0.3 --society-classes "$POOL" \
   --pop-size "$POP" --rounds "$ROUNDS" --max-classes "$MAXK" \
   ${REST[@]+"${REST[@]}"}
