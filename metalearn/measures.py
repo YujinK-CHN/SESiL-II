@@ -9,18 +9,20 @@ At every generation of the SESiL run that set the curriculum, three accuracies:
     earlier   classes trained on before, but not in this one     does it remember?
     all       every class                                        how much overall?
 
-They average `per_class_val_routed`. For a population that is the WITH-HINT
-score: per class, the agent that validation says is best, read on test. For a
-single model (a baseline, Reptile's shared model, MetaMerging's no-hint router)
-it is simply that model's accuracy, so single models and populations should not
-be ranked against each other with it. Two scores can be, both over all classes
-and without the hint:
+They average `per_class_oracle`: per class, the population's best agent, read
+on test (the oracle). For a single model it is simply that model's accuracy, so
+single models and populations should not be ranked against each other with it.
+Two scores can be, over all classes:
 
     no_hint   one answer per image, from the most confident agent
+              (ensemble_max_confidence)
     cnsv      certified normalized soft voting: per class, the probabilities of
               the agents certified for it, summed and divided by how many they
               are (ensemble_soft_certified_norm). SESiL-GS's own rule. For one
               model, such as the no-hint router, it is that model's accuracy.
+
+The logs hold these two only over all classes, so they are not split into
+current / earlier.
 
 Works on any run of this repository; reads only, and needs no GPU. Runs that
 replay a curriculum name their source in the log; a run that is not itself a
@@ -67,9 +69,9 @@ def measure(records, stages):
         stage = next((i for i, (mark, _, _) in enumerate(stages)
                       if r['budget'] <= mark + TOLERANCE), None)
         if (stage is None or r['budget'] <= 0
-                or 'per_class_val_routed' not in r):
+                or 'per_class_oracle' not in r):
             continue
-        acc = np.asarray(r['per_class_val_routed'], dtype=float)
+        acc = np.asarray(r['per_class_oracle'], dtype=float)
         _, now, before = stages[stage]
         out[stage] = {'current': float(acc[now].mean()),
                       'all': float(acc.mean()),

@@ -16,6 +16,9 @@ Checks for the meta-learning baselines. Run: python -m metalearn.verify
      adapters and helps; the router; merging is paid from the same budget.
   9. MetaMerging end to end on a toy population, both --merge-when modes.
  10. measures: current / earlier / all against hand-worked values.
+ 11. MFEA-ML: SBX and mutation, ranks within tasks, selection, rows across a
+     change of the world, decoding, Algorithm 4 labels, the budget plan, the
+     FNN, and a small run end to end.
 """
 
 import copy
@@ -397,7 +400,7 @@ def check_measures():
     ok = stages == [(20.0, [0, 1], []), (50.0, [0, 1, 2], []), (80.0, [2, 3], [0, 1])]
 
     def at(budget, *acc):
-        return {'budget': budget, 'per_class_val_routed': list(acc),
+        return {'budget': budget, 'per_class_oracle': list(acc),
                 'ensemble_max_confidence': 0.1,
                 'ensemble_soft_certified_norm': 0.2}
     got = measure([at(0.0, 9, 9, 9, 9), at(20.0, 1, .5, 0, 0),
@@ -411,6 +414,116 @@ def check_measures():
         got[s].keys() == want[s].keys()
         and all(abs(got[s][m] - v) < 1e-9 for m, v in want[s].items()) for s in want)
     return ok, (stages, got)
+
+
+def check_mfea_ml():
+    """MFEA-ML: operators, ranks, selection, rows, decoding, Algorithm 4,
+    the budget plan, the FNN, and a small run end to end on separable features."""
+    import metalearn.mfea_ml as ml
+    from sesil.budget import BudgetTracker
+    from sesil.logging import RunLogger
+    out = {}
+    gen = torch.Generator().manual_seed(0)
+
+    # SBX keeps children in [0, 1] and, before clipping, their mean is the parents'.
+    p1, p2 = torch.rand(500, 30, generator=gen), torch.rand(500, 30, generator=gen)
+    c1, c2 = ml.sbx(p1, p2, 2.0, gen)
+    inside = bool(((c1 >= 0) & (c1 <= 1) & (c2 >= 0) & (c2 <= 1)).all())
+    free = ((c1 > 0) & (c1 < 1) & (c2 > 0) & (c2 < 1))
+    mean = float(((c1 + c2 - p1 - p2).abs() * free).max())
+    m = ml.polynomial_mutation(p1, 5.0, gen)
+    changed = float((m != p1).float().mean())
+    out['operators'] = inside and mean < 1e-5 and bool(((m >= 0) & (m <= 1)).all()) \
+        and abs(changed - 1 / 30) < 0.01
+
+    # Ranks are within each task; selection keeps the best scalar fitnesses.
+    loss = torch.tensor([0.5, 0.1, 0.9, 0.3, 0.2, 0.8])
+    skill = torch.tensor([0, 0, 0, 1, 1, 1])
+    phi = ml.scalar_fitness(loss, skill)
+    out['ranks'] = torch.allclose(phi, torch.tensor([1 / 2, 1, 1 / 3, 1 / 2, 1, 1 / 3]))
+    keep = set(ml.select_best(phi, 4, gen).tolist())
+    out['select'] = keep == {0, 1, 3, 4}
+
+    # A kept class keeps its row; a new class takes the lowest free row.
+    r0 = ml.assign_rows(None, [7, 3, 9], 5)
+    r1 = ml.assign_rows(r0, [9, 4, 7, 5], 5)
+    out['rows'] = r0 == {7: 0, 3: 1, 9: 2} and r1 == {9: 2, 4: 1, 7: 0, 5: 3}
+
+    # Decoding equals a plain linear layer built by hand.
+    width = 4
+    x = torch.rand(3, (width + 1) * 5, generator=gen)
+    feats = torch.randn(6, width, generator=gen)
+    z = ml.logits_of(x, [2, 0], feats, 1.5)
+    block = x.view(3, 5, width + 1)
+    w = -1.5 + 3 * block
+    want = torch.stack([feats @ w[n, [2, 0], :width].T + w[n, [2, 0], width]
+                        for n in range(3)])
+    out['decode'] = float((z - want).abs().max()) < 1e-5
+
+    # Algorithm 4: <pi, pj> labelled by oi, <pj, pi> by oj.
+    xs = torch.arange(8.).view(4, 2)
+    inp, lab = ml.training_pairs(xs, [(0, 3, 1, 2)],
+                                 torch.tensor([False, True, False, False]))
+    out['labels'] = inp.float().tolist() == [[0, 1, 6, 7], [6, 7, 0, 1]] \
+        and lab.tolist() == [1, 0]
+
+    # The plan never runs a generation past a change of the world.
+    per = ml.plan([20.0, 50.0, 80.0], 14.0, 400.0, 400, 1000 / 3 / 45000)
+    spent, ok = 14.0, True
+    for mark, g in zip([20.0, 50.0, 80.0], per):
+        spent += (g + 1) * 400 * 1000 / 3 / 45000
+        ok &= spent <= mark + 1e-9 and spent + 400 * 1000 / 3 / 45000 > mark
+    out['plan'] = ok and per == [1, 9, 9]
+
+    # The FNN learns a rule it can see: label 1 when the first parent's first
+    # variable is above one half.
+    args = types.SimpleNamespace(fnn_hidden=(1.0,), fnn_lr=1e-2, fnn_batch=64,
+                                 fnn_epochs=200, fnn_patience=10)
+    xin = torch.rand(600, 8, generator=gen)
+    net, info = ml.train_net([xin.half()], [(xin[:, 0] > 0.5).long()], 4, args, gen)
+    prob = ml.transfer_probability(net, torch.tensor([[0.9, .5, .5, .5]]),
+                                   torch.tensor([[0.1, .5, .5, .5]]))
+    out['fnn'] = info['test_acc'] > 0.9 and 0.0 < float(prob) < 1.0
+
+    # End to end: 3 tasks over 6 classes whose features are well separated.
+    n_cls, width = 6, 8
+    centres = torch.randn(n_cls, width, generator=gen) * 3
+
+    def split(n):
+        y = torch.arange(n) % n_cls
+        return centres[y] + torch.randn(n, width, generator=gen), y
+    feats = {'train': split(1200), 'val': split(300), 'test': split(300)}
+    stages = [(20.0, [[0, 1], [2, 3], [4, 5]]),
+              (50.0, [[1, 2], [3, 4], [5, 0]]),
+              (80.0, [[1, 2, 3], [3, 4], [5, 0, 1]])]
+    with tempfile.TemporaryDirectory() as root:
+        args = types.SimpleNamespace(
+            seed=0, per_task=6, eval_images=100, bound=2.0, k=0.1, eta_c=2.0,
+            eta_m=5.0, fnn_hidden=(1.0,), fnn_lr=1e-3, fnn_batch=64,
+            fnn_epochs=20, fnn_patience=3, budget=80.0, num_classes=n_cls,
+            certify_top_frac=0.3, certify_floor=0.5)
+        budget = BudgetTracker(total=80.0, train_set_size=1200)
+        budget.spend_samples('phase_a', 1200 * 14.0)
+        log = RunLogger(os.path.join(root, 'run'))
+        view = RunLogger(os.path.join(root, 'run', 'population'))
+        ev = ml.PopulationEvaluator(test_loader=None, num_classes=n_cls,
+                                    eval_interval=10, logger=view, budget=budget)
+        ml.evolve(args, feats, stages, 14.0, budget, ev, log)
+        log.close()
+        view.close()
+        with open(os.path.join(root, 'run', 'population', 'eval.jsonl')) as f:
+            recs = [json.loads(line) for line in f if line.strip()]
+        with open(os.path.join(root, 'run', 'train.jsonl')) as f:
+            rows = [json.loads(line) for line in f if line.strip()]
+    gens = [r for r in rows if r.get('stage') == 'generation']
+    marks = [20.0, 50.0, 80.0]
+    out['run'] = (len(recs) == 3 and recs[-1]['final']
+                  and all(r['n_agents'] == 18 for r in recs)
+                  and all(m - 0.5 < r['budget'] <= m + 1e-6 for r, m in zip(recs, marks))
+                  and any(g['guided'] for g in gens)
+                  and any('fnn' in g for g in gens)
+                  and recs[-1]['oracle_overall'] > 0.5)
+    return all(out.values()), out
 
 
 def check_isolation():
@@ -428,7 +541,8 @@ def main():
     failed = 0
     for fn in (check_augment, check_reptile, check_batches,
                check_rounds, check_source, check_morph, check_metamerge,
-               check_metamerge_run, check_measures, check_isolation):
+               check_metamerge_run, check_measures, check_mfea_ml,
+               check_isolation):
         ok, detail = fn()
         print(f'{"PASS" if ok else "FAIL"}  {fn.__name__}'
               + ('' if ok else f'  {detail}'))
