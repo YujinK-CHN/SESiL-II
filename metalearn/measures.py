@@ -13,9 +13,14 @@ They average `per_class_val_routed`. For a population that is the WITH-HINT
 score: per class, the agent that validation says is best, read on test. For a
 single model (a baseline, Reptile's shared model, MetaMerging's no-hint router)
 it is simply that model's accuracy, so single models and populations should not
-be ranked against each other with it. `no_hint` is the score that can be: one
-answer per image from the most confident agent. It is logged for all classes
-together only.
+be ranked against each other with it. Two scores can be, both over all classes
+and without the hint:
+
+    no_hint   one answer per image, from the most confident agent
+    cnsv      certified normalized soft voting: per class, the probabilities of
+              the agents certified for it, summed and divided by how many they
+              are (ensemble_soft_certified_norm). SESiL-GS's own rule. For one
+              model, such as the no-hint router, it is that model's accuracy.
 
 Works on any run of this repository; reads only, and needs no GPU. Runs that
 replay a curriculum name their source in the log; a run that is not itself a
@@ -34,7 +39,7 @@ import numpy as np
 
 from metalearn.source import read_source, resolve_source
 
-MEASURES = ('current', 'earlier', 'all', 'no_hint')
+MEASURES = ('current', 'earlier', 'all', 'no_hint', 'cnsv')
 # Budgets miss a generation's mark by rounding; generations are 6+ apart.
 TOLERANCE = 0.5
 
@@ -68,7 +73,8 @@ def measure(records, stages):
         _, now, before = stages[stage]
         out[stage] = {'current': float(acc[now].mean()),
                       'all': float(acc.mean()),
-                      'no_hint': r.get('ensemble_max_confidence')}
+                      'no_hint': r.get('ensemble_max_confidence'),
+                      'cnsv': r.get('ensemble_soft_certified_norm')}
         if before:
             out[stage]['earlier'] = float(acc[before].mean())
     return out

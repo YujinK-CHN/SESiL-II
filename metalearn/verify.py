@@ -398,13 +398,15 @@ def check_measures():
 
     def at(budget, *acc):
         return {'budget': budget, 'per_class_val_routed': list(acc),
-                'ensemble_max_confidence': 0.1}
+                'ensemble_max_confidence': 0.1,
+                'ensemble_soft_certified_norm': 0.2}
     got = measure([at(0.0, 9, 9, 9, 9), at(20.0, 1, .5, 0, 0),
                    at(50.3, .6, .6, .9, 0), at(70.0, 0, 0, 0, 0),
                    at(80.0, .2, .4, .8, .6)], stages)
-    want = {0: {'current': .75, 'all': .375, 'no_hint': .1},
-            1: {'current': .7, 'all': .525, 'no_hint': .1},
-            2: {'current': .7, 'all': .5, 'no_hint': .1, 'earlier': .3}}
+    want = {0: {'current': .75, 'all': .375, 'no_hint': .1, 'cnsv': .2},
+            1: {'current': .7, 'all': .525, 'no_hint': .1, 'cnsv': .2},
+            2: {'current': .7, 'all': .5, 'no_hint': .1, 'cnsv': .2,
+                'earlier': .3}}
     ok = ok and got.keys() == want.keys() and all(
         got[s].keys() == want[s].keys()
         and all(abs(got[s][m] - v) < 1e-9 for m, v in want[s].items()) for s in want)
