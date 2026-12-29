@@ -12,7 +12,9 @@ Flags read here (config.py is SESiL's and is not changed):
                        generation) | fixed (its initial lists throughout)
   --per-task N         individuals per task (default 20)
   --eval-images M      training images per fitness evaluation (default 1000)
-  --bound B            decoded weights lie in [-B, B] (default 1)
+  --bound B            decoded weights lie in [-B, B] (default 0.0625: PyTorch's
+                       default initial range for a 256-input layer; chosen
+                       over 0.25 and 1 by a budget-50 pilot on seed 0)
   --k K                FNN retrained every ceil(K * t_max) generations (0.1)
   --eta-c, --eta-m     SBX and polynomial-mutation indices (2, 5)
   --fnn-hidden H       hidden sizes as multiples of D (default 3,2,1 = NN1)
@@ -48,7 +50,7 @@ def parse(argv=None):
     own.add_argument('--tasks', choices=['replay', 'fixed'], default='replay')
     own.add_argument('--per-task', type=int, default=20)
     own.add_argument('--eval-images', type=int, default=1000)
-    own.add_argument('--bound', type=float, default=1.0)
+    own.add_argument('--bound', type=float, default=0.0625)
     own.add_argument('--k', type=float, default=0.1)
     own.add_argument('--eta-c', type=float, default=2.0)
     own.add_argument('--eta-m', type=float, default=5.0)
