@@ -59,7 +59,7 @@ from sesil.pretrain import build_model, load_backbone
 from sesil.ssl import classifier_name
 from utils import reset_bn_stats
 
-from metalearn.core import TrainPool, augment
+from metalearn.core import TrainPool
 from metalearn.morph import follow
 
 FORWARD_COST = 1.0 / 3.0     # a forward pass, as a share of a training pass
@@ -99,13 +99,13 @@ def backbone_features(args, data, backbone_dir, budget):
 
     n = len(pool.labels)
     keep = torch.zeros(n, dtype=torch.bool, device=args.device)
-    centre = torch.full((n,), 4, device=args.device)
+    centre = torch.full((n,), pool.pad, device=args.device)
 
     def train_batches():
         for pick in everything.split(1000):
             # augment() with no flip and the centre crop is the plain image.
-            yield (augment(pool.images[pick], keep[pick], centre[pick],
-                           centre[pick]), pool.labels[pick])
+            yield (pool.augment(pick, keep[pick], centre[pick],
+                                centre[pick]), pool.labels[pick])
 
     out = {'train': run(train_batches()),
            'val': run(data.val_loader()),

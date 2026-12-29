@@ -19,11 +19,20 @@ denormalize = T.Normalize(-np.array(CIFAR_MEAN)/np.array(CIFAR_STD), 255/np.arra
 
 ####################################################################################################################
 
+def _normalize_of(config):
+    """CIFAR's normalisation unless the dataset entry gives its own."""
+    if 'mean' not in config:
+        return normalize
+    return T.Normalize(np.array(config['mean'])/255, np.array(config['std'])/255)
+
 def prepare_train_loaders(config):
+    norm = _normalize_of(config)
     if 'no_transform' in config:
-        train_transform = T.Compose([T.ToTensor(), normalize])
+        train_transform = T.Compose([T.ToTensor(), norm])
     else:
-        train_transform = T.Compose([T.RandomHorizontalFlip(), T.RandomCrop(32, padding=4), T.ToTensor(), normalize])
+        train_transform = T.Compose([T.RandomHorizontalFlip(),
+                                     T.RandomCrop(config.get('size', 32), padding=config.get('pad', 4)),
+                                     T.ToTensor(), norm])
 
     train_dset = config['wrapper'](root=config['dir'], train=True, download=True, transform=train_transform)
     loaders = {'full': torch.utils.data.DataLoader(train_dset, batch_size=config['batch_size'], shuffle=config['shuffle_train'], num_workers=config['num_workers'])}
@@ -45,7 +54,7 @@ def prepare_train_loaders(config):
     return loaders
 
 def prepare_test_loaders(config):
-    test_transform = T.Compose([T.ToTensor(), normalize])
+    test_transform = T.Compose([T.ToTensor(), _normalize_of(config)])
     test_dset = config['wrapper'](root=config['dir'], train=False, download=True, transform=test_transform)
     loaders = {'full': torch.utils.data.DataLoader(test_dset, batch_size=config['batch_size'], shuffle=config["shuffle_test"], num_workers=config['num_workers'])}
     

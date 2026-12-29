@@ -4,7 +4,7 @@ Single configuration file for every method implemented in SESiL-II.
 Only three things are meant to change from the command line, because only three
 things change between runs of an experiment suite:
 
-    --dataset   which environment to run in   (cifar10 / cifar100)
+    --dataset   which environment to run in   (cifar10 / cifar100 / resisc45)
     --budget    total training budget, in epoch-equivalents (see sesil/budget.py)
     --seed      random seed
 
@@ -63,6 +63,11 @@ DATASET_PRESETS = {
     'cifar100': {
         'loader_name': 'cifar50',
         'num_classes': 100,
+    },
+    # NWPU-RESISC45 at 64x64, train + validation pooled (datasets/resisc45.py).
+    'resisc45': {
+        'loader_name': 'resisc45',
+        'num_classes': 45,
     },
 }
 

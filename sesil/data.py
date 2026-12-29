@@ -31,41 +31,78 @@ from sklearn.model_selection import train_test_split
 CIFAR_MEAN = [125.307, 122.961, 113.8575]
 CIFAR_STD = [51.5865, 50.847, 51.255]
 
-normalize = T.Normalize(np.array(CIFAR_MEAN) / 255, np.array(CIFAR_STD) / 255)
-
-TRAIN_TRANSFORM = T.Compose([
-    T.RandomHorizontalFlip(),
-    T.RandomCrop(32, padding=4),
-    T.ToTensor(),
-    normalize,
-])
-TEST_TRANSFORM = T.Compose([T.ToTensor(), normalize])
+# RESISC45 at 64x64 (datasets/resisc45.py): mean and std over its whole training
+# set, as CIFAR's are over CIFAR's.
+RESISC45_MEAN = [93.7868, 97.0761, 87.5307]
+RESISC45_STD = [49.1545, 44.2837, 44.155]
 
 
-# Where torchvision expects to find each dataset, relative to --data-dir.
+def make_normalize(mean, std):
+    return T.Normalize(np.array(mean) / 255, np.array(std) / 255)
+
+
+def make_transforms(size, pad, mean, std):
+    """Training (flip, crop from a `pad`-pixel border) and test transforms."""
+    norm = make_normalize(mean, std)
+    train = T.Compose([
+        T.RandomHorizontalFlip(),
+        T.RandomCrop(size, padding=pad),
+        T.ToTensor(),
+        norm,
+    ])
+    return train, T.Compose([T.ToTensor(), norm])
+
+
+normalize = make_normalize(CIFAR_MEAN, CIFAR_STD)
+TRAIN_TRANSFORM, TEST_TRANSFORM = make_transforms(32, 4, CIFAR_MEAN, CIFAR_STD)
+
+
+def _resisc45(*a, **k):
+    from datasets.resisc45 import RESISC45
+    return RESISC45(*a, **k)
+
+
+# Where each dataset lives, relative to --data-dir, and its images: side length,
+# crop padding (an eighth of the side for both), and normalisation.
+_CIFAR_IMAGE = {'size': 32, 'pad': 4, 'mean': CIFAR_MEAN, 'std': CIFAR_STD}
 _DATASET_SPEC = {
     'cifar10': {
         'wrapper': torchvision.datasets.CIFAR10,
         'subdir': 'cifar-10-python',
         'num_classes': 10,
+        'image': _CIFAR_IMAGE,
     },
     'cifar100': {
         'wrapper': torchvision.datasets.CIFAR100,
         'subdir': 'cifar-100-python',
         'num_classes': 100,
+        'image': _CIFAR_IMAGE,
+    },
+    'resisc45': {
+        'wrapper': _resisc45,
+        'subdir': 'resisc45',
+        'num_classes': 45,
+        'image': {'size': 64, 'pad': 8,
+                  'mean': RESISC45_MEAN, 'std': RESISC45_STD},
     },
 }
+
+
+def image_spec(dataset):
+    """{'size', 'pad', 'mean', 'std'} of --dataset's images."""
+    return dict(_DATASET_SPEC[dataset]['image'])
 
 
 def get_datasets(args, download=True):
     """Raw train/test datasets for --dataset, with standard augmentation."""
     spec = _DATASET_SPEC[args.dataset]
     root = os.path.join(args.data_dir, spec['subdir'])
+    train_tf, test_tf = make_transforms(**spec['image'])
 
     train_dset = spec['wrapper'](root=root, train=True, download=download,
-                                 transform=TRAIN_TRANSFORM)
+                                 transform=train_tf)
     test_dset = spec['wrapper'](root=root, train=False, download=download,
-                                transform=TEST_TRANSFORM)
+                                transform=test_tf)
     return train_dset, test_dset, spec['num_classes']
 
 
@@ -90,7 +127,7 @@ def train_val_indices(targets, val_fraction, seed):
 
 
 def subset_by_classes(dataset, classes, indices=None):
-    """Restrict a CIFAR dataset to the given class ids, labels unchanged.
+    """Restrict a dataset to the given class ids, labels unchanged.
 
     `indices` optionally restricts the candidate pool first, which is how the
     training split is kept clear of validation samples.
@@ -108,6 +145,7 @@ class DataBundle:
     def __init__(self, args, download=True):
         self.args = args
         self.train_dset, self.test_dset, self.num_classes = get_datasets(args, download)
+        self.image = image_spec(args.dataset)
 
         self.train_idx, self.val_idx = train_val_indices(
             self.train_dset.targets, args.val_fraction, args.seed)

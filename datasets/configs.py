@@ -8,6 +8,8 @@ from .cub import CUB2011
 from .oxford_pets import OxfordPets
 from .stanford_dogs import StanfordDogs
 from .caltech101 import Caltech101
+from .resisc45 import RESISC45
+from sesil.data import RESISC45_MEAN, RESISC45_STD
 
 cifar50 = {
     'dir': './data/cifar-100-python', 
@@ -40,6 +42,24 @@ cifar10 = {
     'shuffle_train': True,
     'shuffle_test': False,
     'num_workers': 8,
+}
+
+# NWPU-RESISC45 at 64x64 (datasets/resisc45.py). It reads like a CIFAR class,
+# so it goes through datasets/cifar.py, with its own image size, crop padding
+# and normalisation -- the same as sesil.data's.
+resisc45 = {
+    'dir': './data/resisc45',
+    'num_classes': 45,
+    'wrapper': RESISC45,
+    'batch_size': 50,
+    'type': 'cifar',
+    'shuffle_train': True,
+    'shuffle_test': False,
+    'num_workers': 2,
+    'size': 64,
+    'pad': 8,
+    'mean': RESISC45_MEAN,
+    'std': RESISC45_STD,
 }
 
 imagenet1k = {

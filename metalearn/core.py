@@ -40,23 +40,25 @@ INNER_LR = 1e-3
 # Data
 # --------------------------------------------------------------------------- #
 
-def augment(images, flip, dy, dx):
-    """uint8 [B, 32, 32, 3] -> normalised [B, 3, 32, 32].
+def augment(images, flip, dy, dx, pad=4, mean=CIFAR_MEAN, std=CIFAR_STD):
+    """uint8 [B, S, S, 3] -> normalised [B, 3, S, S].
 
-    Flip, then crop from a 4-pixel zero border: sesil.data.TRAIN_TRANSFORM.
-    `dy`, `dx` in 0..8 are the crop's corner.
+    Flip, then crop from a `pad`-pixel zero border: sesil.data's training
+    transform for the dataset. `dy`, `dx` in 0..2*pad are the crop's corner.
+    The defaults are CIFAR's.
     """
     x = images.permute(0, 3, 1, 2).float() / 255
     x = torch.where(flip[:, None, None, None], x.flip(3), x)
-    x = F.pad(x, (4, 4, 4, 4))
-    grid = torch.arange(32, device=x.device)
+    side = x.shape[-1]
+    x = F.pad(x, (pad, pad, pad, pad))
+    grid = torch.arange(side, device=x.device)
     rows = (dy[:, None] + grid)[:, None, :, None]
     cols = (dx[:, None] + grid)[:, None, None, :]
     b = torch.arange(len(x), device=x.device)[:, None, None, None]
     ch = torch.arange(3, device=x.device)[None, :, None, None]
     x = x[b, ch, rows, cols]
-    mean = x.new_tensor(CIFAR_MEAN)[None, :, None, None] / 255
-    std = x.new_tensor(CIFAR_STD)[None, :, None, None] / 255
+    mean = x.new_tensor(mean)[None, :, None, None] / 255
+    std = x.new_tensor(std)[None, :, None, None] / 255
     return (x - mean) / std
 
 
@@ -68,6 +70,15 @@ class TrainPool:
         self.images = torch.as_tensor(data.train_dset.data)[index].to(device)
         self.labels = torch.as_tensor(data.train_dset.targets)[index].to(device)
         self.device = device
+        image = getattr(data, 'image', None) or {
+            'pad': 4, 'mean': CIFAR_MEAN, 'std': CIFAR_STD}
+        self.pad = image['pad']
+        self.norm = {'pad': image['pad'], 'mean': image['mean'],
+                     'std': image['std']}
+
+    def augment(self, pick, flip, dy, dx):
+        """augment() of the images at `pick`, with this dataset's settings."""
+        return augment(self.images[pick], flip, dy, dx, **self.norm)
 
     def of_classes(self, classes):
         """Positions of every training image of these classes."""
@@ -81,12 +92,13 @@ class TrainPool:
             perm = index[torch.randperm(len(index), device=self.device)][:n]
             order.append(perm)
             n -= len(perm)
+        corners = 2 * self.pad + 1
         for pick in torch.cat(order).split(batch_size):
             b = len(pick)
-            yield (augment(self.images[pick],
-                           torch.rand(b, device=self.device) < 0.5,
-                           torch.randint(0, 9, (b,), device=self.device),
-                           torch.randint(0, 9, (b,), device=self.device)),
+            yield (self.augment(pick,
+                                torch.rand(b, device=self.device) < 0.5,
+                                torch.randint(0, corners, (b,), device=self.device),
+                                torch.randint(0, corners, (b,), device=self.device)),
                    self.labels[pick])
 
 

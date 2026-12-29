@@ -19,6 +19,10 @@ Checks for the meta-learning baselines. Run: python -m metalearn.verify
  11. MFEA-ML: SBX and mutation, ranks within tasks, selection, rows across a
      change of the world, decoding, Algorithm 4 labels, the budget plan, the
      FNN, and a small run end to end.
+ 12. RESISC45: augment() at 64x64 with an 8-pixel border equals its training
+     transform; TrainPool takes the dataset's settings. If the data is built
+     (python -m datasets.resisc45): split sizes, every class in validation,
+     image shapes on both data paths, and ResNet20x4 on 64x64.
 """
 
 import copy
@@ -526,6 +530,76 @@ def check_mfea_ml():
     return all(out.values()), out
 
 
+def check_resisc45():
+    import torchvision.transforms.functional as TF
+    from PIL import Image
+    from metalearn.core import TrainPool, augment
+    from sesil.data import image_spec, make_normalize
+    spec = image_spec('resisc45')
+    out = {}
+    raw = np.random.default_rng(2).integers(0, 256, (5, 64, 64, 3), dtype=np.uint8)
+    flip = torch.tensor([0, 1, 0, 1, 1], dtype=torch.bool)
+    dy, dx = torch.tensor([0, 16, 8, 3, 11]), torch.tensor([16, 0, 8, 13, 1])
+    got = augment(torch.as_tensor(raw), flip, dy, dx, pad=8,
+                  mean=spec['mean'], std=spec['std'])
+    norm = make_normalize(spec['mean'], spec['std'])
+    want = []
+    for i in range(5):
+        im = Image.fromarray(raw[i])
+        im = TF.hflip(im) if flip[i] else im
+        im = TF.crop(TF.pad(im, 8), int(dy[i]), int(dx[i]), 64, 64)
+        want.append(norm(TF.to_tensor(im)))
+    out['augment_err'] = float((got - torch.stack(want)).abs().max())
+
+    data = types.SimpleNamespace(
+        train_idx=np.arange(40), image=spec,
+        train_dset=types.SimpleNamespace(
+            data=np.random.default_rng(3).integers(0, 256, (40, 64, 64, 3), dtype=np.uint8),
+            targets=[i % 4 for i in range(40)]))
+    pool = TrainPool(data, 'cpu')
+    x, _ = next(pool.batches(pool.of_classes([0, 1]), 20, 20))
+    out['pool'] = pool.pad == 8 and tuple(x.shape) == (20, 3, 64, 64)
+    ok = out['augment_err'] < 1e-5 and out['pool']
+
+    built = os.path.join(ROOT, 'data', 'resisc45', 'resisc45_64.npz')
+    if not os.path.exists(built):
+        out['data'] = 'not built, skipped'
+        return ok, out
+    from sesil.data import DataBundle
+    from sesil.pretrain import build_model
+    import utils
+    args = types.SimpleNamespace(dataset='resisc45', data_dir=os.path.join(ROOT, 'data'),
+                                 val_fraction=0.1, seed=0, pretrain_batch_size=50,
+                                 pretrain_workers=0, model_name='resnet20',
+                                 model_width=4, device='cpu')
+    bundle = DataBundle(args, download=False)
+    val_y = np.asarray(bundle.train_dset.targets)[bundle.val_idx]
+    per_class = np.bincount(val_y, minlength=45)
+    img, _ = bundle.train_dset[0]
+    timg, _ = bundle.test_dset[0]
+    out['sizes'] = (bundle.train_size, bundle.val_size, bundle.test_size)
+    out['val_per_class'] = (int(per_class.min()), int(per_class.max()))
+    out['shapes'] = (tuple(img.shape), tuple(timg.shape))
+    cwd = os.getcwd()
+    os.chdir(ROOT)
+    try:
+        merged = utils.prepare_data({'name': 'resisc45'}, device='cpu')
+    finally:
+        os.chdir(cwd)
+    mx, _ = next(iter(merged['test']['full']))
+    tx = torch.stack([bundle.test_dset[i][0] for i in range(len(mx))])
+    out['merge_side'] = (len(merged['test']['class_names']) == 45
+                         and float((mx - tx).abs().max()) < 1e-6)
+    model = build_model(args, 45).eval()
+    with torch.no_grad():
+        out['logits'] = tuple(model(tx[:4]).shape)
+    ok = (ok and out['sizes'] == (22680, 2520, 6300)
+          and out['val_per_class'][0] >= 40 and (per_class > 0).all()
+          and out['shapes'] == ((3, 64, 64), (3, 64, 64))
+          and out['merge_side'] and out['logits'] == (4, 45))
+    return ok, out
+
+
 def check_isolation():
     files = [os.path.join(ROOT, f) for f in ('main.py', 'config.py', 'utils.py')]
     files += glob.glob(os.path.join(ROOT, 'sesil', '**', '*.py'), recursive=True)
@@ -542,7 +616,7 @@ def main():
     for fn in (check_augment, check_reptile, check_batches,
                check_rounds, check_source, check_morph, check_metamerge,
                check_metamerge_run, check_measures, check_mfea_ml,
-               check_isolation):
+               check_resisc45, check_isolation):
         ok, detail = fn()
         print(f'{"PASS" if ok else "FAIL"}  {fn.__name__}'
               + ('' if ok else f'  {detail}'))
