@@ -113,7 +113,28 @@ def backbone_features(args, data, backbone_dir, budget):
     budget.count_forward_train(1)
     mean = out['train'][0].mean(0)
     std = out['train'][0].std(0).clamp_min(1e-6)
-    return {k: ((f - mean) / std, y) for k, (f, y) in out.items()}
+    out = {k: ((f - mean) / std, y) for k, (f, y) in out.items()}
+    pca = int(getattr(args, 'pca', 0) or 0)
+    if pca:
+        out = project_pca(out, pca)
+    return out
+
+
+def project_pca(feats, k):
+    """Keep the k main directions of the standardised training features,
+    each rescaled to unit variance on training (PCA with whitening).
+
+    Changes only how an individual is encoded (257 -> k + 1 numbers per class
+    row); no image is read and nothing is trained, so nothing is charged.
+    """
+    train = feats['train'][0].double()
+    if not 0 < k <= train.shape[1]:
+        raise SystemExit(f'[mfea-ml] --pca must be in 1..{train.shape[1]}.')
+    cov = train.T @ train / (len(train) - 1)
+    values, vectors = torch.linalg.eigh(cov)
+    top = torch.argsort(values, descending=True)[:k]
+    basis = (vectors[:, top] / values[top].clamp_min(1e-12).sqrt()).float()
+    return {name: (f @ basis, y) for name, (f, y) in feats.items()}
 
 
 # --------------------------------------------------------------------------- #

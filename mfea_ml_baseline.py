@@ -15,6 +15,8 @@ Flags read here (config.py is SESiL's and is not changed):
   --bound B            decoded weights lie in [-B, B] (default 0.0625: PyTorch's
                        default initial range for a 256-input layer; chosen
                        over 0.25 and 1 by a budget-50 pilot on seed 0)
+  --pca P              encode individuals on the P main directions of the
+                       backbone features (whitened PCA; default 0 = all 256)
   --k K                FNN retrained every ceil(K * t_max) generations (0.1)
   --eta-c, --eta-m     SBX and polynomial-mutation indices (2, 5)
   --fnn-hidden H       hidden sizes as multiples of D (default 3,2,1 = NN1)
@@ -51,6 +53,7 @@ def parse(argv=None):
     own.add_argument('--per-task', type=int, default=20)
     own.add_argument('--eval-images', type=int, default=1000)
     own.add_argument('--bound', type=float, default=0.0625)
+    own.add_argument('--pca', type=int, default=0)
     own.add_argument('--k', type=float, default=0.1)
     own.add_argument('--eta-c', type=float, default=2.0)
     own.add_argument('--eta-m', type=float, default=5.0)
@@ -111,7 +114,7 @@ def main(argv=None):
     out = os.path.join(args.run_dir, 'population')
     view = RunLogger(out)
     arm = (f'{args.tasks}, n/task={args.per_task}, m={args.eval_images}, '
-           f'b={args.bound:g}, k={args.k:g}, '
+           f'b={args.bound:g}, k={args.k:g}, pca={args.pca}, '
            f'nn={",".join(f"{h:g}" for h in args.fnn_hidden)}')
     evaluator = PopulationEvaluator(
         test_loader=data.test_loader(), num_classes=args.num_classes,
