@@ -17,7 +17,8 @@
 #   * Every GPU partition has a 24 h limit. With --chain K, K jobs of up to 24 h
 #     are queued, each starting when the one before it ends
 #     (--dependency=afterany). Every link runs the same command, so the command
-#     must be able to resume (generate_dataset.py --resume). A job that finds
+#     must be able to resume (generate_dataset.py --resume, or SESiL-GS via
+#     run.sh --method sesil_resume, i.e. resume_sesil.py). A job that finds
 #     its run already finished exits at once.
 #
 #   bash submit_trillium.sh --account def-zinovi --chain 4 --seeds 0,1,3 <run.sh flags...>
@@ -88,8 +89,10 @@ if [[ ! -d "$REPO" ]]; then
   echo "No repository at $REPO (override with --repo)." >&2
   exit 1
 fi
-if (( CHAIN > 1 )) && [[ " ${PASS[*]} " != *" --resume "* ]]; then
-  echo "--chain $CHAIN needs a command that resumes (pass --resume);" >&2
+if (( CHAIN > 1 )) && [[ " ${PASS[*]} " != *" --resume "* ]] \
+   && [[ " ${PASS[*]} " != *" --method sesil_resume "* ]]; then
+  echo "--chain $CHAIN needs a command that resumes (pass --resume, or" >&2
+  echo "--method sesil_resume for SESiL-GS);" >&2
   echo "otherwise every link would start the run again from scratch." >&2
   exit 1
 fi

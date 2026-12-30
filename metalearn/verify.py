@@ -19,10 +19,11 @@ Checks for the meta-learning baselines. Run: python -m metalearn.verify
  11. MFEA-ML: SBX and mutation, ranks within tasks, selection, rows across a
      change of the world, decoding, Algorithm 4 labels, the budget plan, the
      FNN, and a small run end to end.
- 12. RESISC45: augment() at 64x64 with an 8-pixel border equals its training
-     transform; TrainPool takes the dataset's settings. If the data is built
-     (python -m datasets.resisc45): split sizes, every class in validation,
-     image shapes on both data paths, and ResNet20x4 on 64x64.
+ 12. 64x64 datasets: augment() at 64x64 with an 8-pixel border equals its
+     training transform; TrainPool takes the dataset's settings. For each of
+     RESISC45 and SUN397 that is built (python -m datasets.<name>): split
+     sizes, every class in validation, image shapes on both data paths, and
+     ResNet20x4 on 64x64.
 """
 
 import copy
@@ -530,7 +531,7 @@ def check_mfea_ml():
     return all(out.values()), out
 
 
-def check_resisc45():
+def check_datasets64():
     import torchvision.transforms.functional as TF
     from PIL import Image
     from metalearn.core import TrainPool, augment
@@ -561,10 +562,52 @@ def check_resisc45():
     out['pool'] = pool.pad == 8 and tuple(x.shape) == (20, 3, 64, 64)
     ok = out['augment_err'] < 1e-5 and out['pool']
 
-    built = os.path.join(ROOT, 'data', 'resisc45', 'resisc45_64.npz')
-    if not os.path.exists(built):
-        out['data'] = 'not built, skipped'
-        return ok, out
+    # Each 64x64 dataset that has been built: (name, classes, (train, val,
+    # test) after the split, fewest validation images any class may have).
+    for name, n_cls, sizes, min_val in (('resisc45', 45, (22680, 2520, 6300), 40),
+                                        ('sun397', 397, (17865, 1985, 19850), 4)):
+        if not os.path.exists(os.path.join(ROOT, 'data', name, f'{name}_64.npz')):
+            out[name] = 'not built, skipped'
+            continue
+        res = _check_built(name, n_cls)
+        out[name] = res
+        ok = (ok and res['sizes'] == sizes and res['val_per_class'][0] >= min_val
+              and res['shapes'] == ((3, 64, 64), (3, 64, 64))
+              and res['merge_side'] and res['logits'] == (4, n_cls))
+    return ok, out
+
+
+def _check_built(name, n_cls):
+    """Split sizes, validation per class, shapes on both data paths, logits."""
+    from sesil.data import DataBundle
+    from sesil.pretrain import build_model
+    import utils
+    args = types.SimpleNamespace(dataset=name, data_dir=os.path.join(ROOT, 'data'),
+                                 val_fraction=0.1, seed=0, pretrain_batch_size=50,
+                                 pretrain_workers=0, model_name='resnet20',
+                                 model_width=4, device='cpu')
+    bundle = DataBundle(args, download=False)
+    val_y = np.asarray(bundle.train_dset.targets)[bundle.val_idx]
+    per_class = np.bincount(val_y, minlength=n_cls)
+    img, _ = bundle.train_dset[0]
+    timg, _ = bundle.test_dset[0]
+    res = {'sizes': (bundle.train_size, bundle.val_size, bundle.test_size),
+           'val_per_class': (int(per_class.min()), int(per_class.max())),
+           'shapes': (tuple(img.shape), tuple(timg.shape))}
+    cwd = os.getcwd()
+    os.chdir(ROOT)
+    try:
+        merged = utils.prepare_data({'name': name}, device='cpu')
+    finally:
+        os.chdir(cwd)
+    mx, _ = next(iter(merged['test']['full']))
+    tx = torch.stack([bundle.test_dset[i][0] for i in range(len(mx))])
+    res['merge_side'] = (len(merged['test']['class_names']) == n_cls
+                         and float((mx - tx).abs().max()) < 1e-6)
+    model = build_model(args, n_cls).eval()
+    with torch.no_grad():
+        res['logits'] = tuple(model(tx[:4]).shape)
+    return res
     from sesil.data import DataBundle
     from sesil.pretrain import build_model
     import utils
@@ -616,7 +659,7 @@ def main():
     for fn in (check_augment, check_reptile, check_batches,
                check_rounds, check_source, check_morph, check_metamerge,
                check_metamerge_run, check_measures, check_mfea_ml,
-               check_resisc45, check_isolation):
+               check_datasets64, check_isolation):
         ok, detail = fn()
         print(f'{"PASS" if ok else "FAIL"}  {fn.__name__}'
               + ('' if ok else f'  {detail}'))

@@ -9,7 +9,8 @@ from .oxford_pets import OxfordPets
 from .stanford_dogs import StanfordDogs
 from .caltech101 import Caltech101
 from .resisc45 import RESISC45
-from sesil.data import RESISC45_MEAN, RESISC45_STD
+from .sun397 import SUN397
+from sesil.data import RESISC45_MEAN, RESISC45_STD, SUN397_MEAN, SUN397_STD
 
 cifar50 = {
     'dir': './data/cifar-100-python', 
@@ -60,6 +61,22 @@ resisc45 = {
     'pad': 8,
     'mean': RESISC45_MEAN,
     'std': RESISC45_STD,
+}
+
+# SUN397 at 64x64 (datasets/sun397.py), the same way.
+sun397 = {
+    'dir': './data/sun397',
+    'num_classes': 397,
+    'wrapper': SUN397,
+    'batch_size': 50,
+    'type': 'cifar',
+    'shuffle_train': True,
+    'shuffle_test': False,
+    'num_workers': 2,
+    'size': 64,
+    'pad': 8,
+    'mean': SUN397_MEAN,
+    'std': SUN397_STD,
 }
 
 imagenet1k = {

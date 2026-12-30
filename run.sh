@@ -4,7 +4,7 @@
 #
 # Three knobs, because only three things change between runs of a suite:
 #
-#   --dataset   which environment   (cifar10 | cifar100 | resisc45)
+#   --dataset   which environment   (cifar10 | cifar100 | resisc45 | sun397)
 #   --budget    training budget in EPOCH-EQUIVALENTS -- one unit is a single
 #               backprop pass over the full training set. This is the common
 #               currency that makes SESiL and the baseline comparable: at the

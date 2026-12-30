@@ -36,6 +36,10 @@ CIFAR_STD = [51.5865, 50.847, 51.255]
 RESISC45_MEAN = [93.7868, 97.0761, 87.5307]
 RESISC45_STD = [49.1545, 44.2837, 44.155]
 
+# SUN397 at 64x64 (datasets/sun397.py), over its training set likewise.
+SUN397_MEAN = [122.5273, 117.925, 108.3513]
+SUN397_STD = [63.2255, 62.5649, 68.555]
+
 
 def make_normalize(mean, std):
     return T.Normalize(np.array(mean) / 255, np.array(std) / 255)
@@ -62,6 +66,11 @@ def _resisc45(*a, **k):
     return RESISC45(*a, **k)
 
 
+def _sun397(*a, **k):
+    from datasets.sun397 import SUN397
+    return SUN397(*a, **k)
+
+
 # Where each dataset lives, relative to --data-dir, and its images: side length,
 # crop padding (an eighth of the side for both), and normalisation.
 _CIFAR_IMAGE = {'size': 32, 'pad': 4, 'mean': CIFAR_MEAN, 'std': CIFAR_STD}
@@ -84,6 +93,13 @@ _DATASET_SPEC = {
         'num_classes': 45,
         'image': {'size': 64, 'pad': 8,
                   'mean': RESISC45_MEAN, 'std': RESISC45_STD},
+    },
+    'sun397': {
+        'wrapper': _sun397,
+        'subdir': 'sun397',
+        'num_classes': 397,
+        'image': {'size': 64, 'pad': 8,
+                  'mean': SUN397_MEAN, 'std': SUN397_STD},
     },
 }
 
