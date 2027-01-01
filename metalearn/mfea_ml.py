@@ -38,7 +38,11 @@ Different from the paper:
       default is scaled conjugate gradient with the same stopping rule).
     - Budget. The paper counts fitness evaluations; SESiL counts training passes
       over the training set. A fitness evaluation is one forward pass over its
-      images and is charged FORWARD_COST of a training pass over them. Features
+      images and is charged FORWARD_COST of a training pass over them. A stage
+      runs generations while one more surely ends before the world changes,
+      bounding each evaluation by the stage's largest fitness sample
+      (min(--eval-images, the task's images)) and checking what has really
+      been spent. Features
       are computed once and reused -- an implementation shortcut that does not
       change what is charged. FNN training touches no image and is not charged
       (the paper does not count it either); its time is logged.
@@ -442,15 +446,56 @@ def plan(marks, start, end, n, cost_bound):
 
     Every stage begins by scoring all n individuals on its tasks (the first one
     by evaluating the initial population). Costs use the per-evaluation upper
-    bound, so the plan never overspends.
+    bound, so the plan never overspends. `cost_bound` is one bound for every
+    stage, or a list with one per stage.
     """
+    if not isinstance(cost_bound, (list, tuple)):
+        cost_bound = [cost_bound] * len(marks)
     spent, out = start, []
-    for mark in marks:
+    for mark, bound in zip(marks, cost_bound):
         if mark > end + 1e-6:
             break
-        spent += n * cost_bound
-        g = max(0, int(math.floor((mark - spent) / (n * cost_bound) + 1e-9)))
-        spent += g * n * cost_bound
+        spent += n * bound
+        g = max(0, int(math.floor((mark - spent) / (n * bound) + 1e-9)))
+        spent += g * n * bound
+        out.append(g)
+    return out
+
+
+def stage_costs(stages, train_labels, eval_images, train_size):
+    """Per stage, (most, mean) cost of one fitness evaluation.
+
+    A task's fitness sample is min(eval_images, the task's training images)
+    (World.enter). The most is the stage's largest task, the mean is over its
+    tasks. When every task has at least eval_images images (CIFAR-100,
+    RESISC45) both are eval_images' cost, as a single bound was before.
+    """
+    counts = torch.bincount(train_labels.cpu()).numpy()
+    most, mean = [], []
+    for _, lists in stages:
+        takes = [min(eval_images, int(counts[list(c)].sum())) for c in lists]
+        most.append(max(takes) * FORWARD_COST / train_size)
+        mean.append(sum(takes) / len(takes) * FORWARD_COST / train_size)
+    return most, mean
+
+
+def fits(mark, spent, n, bound):
+    """Whether one more generation of n evaluations, each costing at most
+    `bound`, ends by `mark` (the same test, and tolerance, as plan())."""
+    return (mark - spent) / (n * bound) + 1e-9 >= 1.0
+
+
+def expected_generations(marks, start, n, most, mean, stages_run):
+    """Generations per stage if every evaluation costs the stage's mean: the
+    count evolve() is expected to run, used only to set t_max (hence the FNN
+    interval) before the run. Equal to plan() when mean == most."""
+    spent, out = start, []
+    for mark, hi, avg in list(zip(marks, most, mean))[:stages_run]:
+        spent += n * avg
+        g = 0
+        while fits(mark, spent, n, hi):
+            spent += n * avg
+            g += 1
         out.append(g)
     return out
 
@@ -542,9 +587,13 @@ def evolve(args, feats, stages, start_cost, budget, evaluator, logger):
     c_max = max(len(c) for _, lists in stages for c in lists)
     d = (width + 1) * c_max
     train_size = budget.train_set_size
-    cost_bound = args.eval_images * FORWARD_COST / train_size
+    most, mean = stage_costs(stages, feats['train'][1], args.eval_images,
+                             train_size)
     marks = [m for m, _ in stages]
-    per_stage = plan(marks, start_cost, args.budget, n, cost_bound)
+    stages_run = len(plan(marks, start_cost, args.budget, n, most))
+    # A stage runs generations while one more surely fits before its mark
+    # (fits()); this is the count expected from the stage's mean cost.
+    per_stage = expected_generations(marks, start_cost, n, most, mean, stages_run)
     t_max = sum(per_stage)
     interval = max(1, math.ceil(args.k * t_max))
     world = World([lists for _, lists in stages], c_max, feats['train'][1],
@@ -556,20 +605,22 @@ def evolve(args, feats, stages, start_cost, budget, evaluator, logger):
     logger.log_train({'stage': 'plan', 'tasks': k_tasks, 'population': n,
                       'dimension': d, 'c_max': c_max,
                       'generations_per_stage': per_stage, 't_max': t_max,
-                      'fnn_every': interval, 'eval_cost_bound': cost_bound})
-    print(f'[mfea-ml] K={k_tasks}, N={n}, D={d}, t_max={t_max}, FNN every '
-          f'{interval} generations, per stage {per_stage}', flush=True)
+                      'fnn_every': interval, 'eval_cost_bound': most,
+                      'eval_cost_mean': mean})
+    print(f'[mfea-ml] K={k_tasks}, N={n}, D={d}, t_max={t_max} (expected), FNN '
+          f'every {interval} generations, expected per stage {per_stage}',
+          flush=True)
 
     x = torch.rand(n, d, device=device, generator=gen)
     skill = torch.arange(n, device=device) % k_tasks
     ts_in, ts_y, net = [], [], None
     t = 1
     record = None
-    for s, g_count in enumerate(per_stage):
+    for s in range(stages_run):
         world.enter(s)
         loss, used = fitness(x, skill, world, feats['train'], args.bound)
         charge(used)
-        for _ in range(g_count):
+        while fits(marks[s], budget.spent, n, most[s]):
             phi = scalar_fitness(loss, skill)
             kids, kid_skill, pairs, stats = offspring(x, skill, phi, net, args, gen)
             kid_loss, used = fitness(kids, kid_skill, world, feats['train'],
@@ -606,11 +657,12 @@ def evolve(args, feats, stages, start_cost, budget, evaluator, logger):
                     row['fnn'] = {'skipped': 'one label only',
                                   'samples': len(labels)}
             logger.log_train(row)
-        final = s == len(per_stage) - 1
+        final = s == stages_run - 1
         record = evaluate(x, skill, world, feats, args, evaluator, step=s,
                           final=final, extra={'mfea_generations': t - 1,
                                               'tasks': world.lists})
-        print(f'[mfea-ml] stage {s} budget {budget.spent:.2f} oracle '
+        print(f'[mfea-ml] stage {s} budget {budget.spent:.2f} generations '
+              f'{t - 1} oracle '
               f'{record["oracle_overall"]:.4f} cnsv '
               f'{record["ensemble_soft_certified_norm"]:.4f}', flush=True)
     return record
